@@ -19,13 +19,14 @@ Subagents have no conversation history. Every fact, file path, and direction the
 {{/if}}
 
 <parameters>
-- `agent`: agent type for all tasks
+- `agent`: required default agent type; used when a task omits `.agent`
 - `tasks`: tasks to execute in parallel
  - `.id`: CamelCase, ≤32 chars
  - `.description`: UI label only — subagent never sees it
  - `.assignment`: complete self-contained instructions; one-liners and missing acceptance criteria are PROHIBITED
+ - `.agent`: optional agent override for this task
 {{#if contextEnabled}}- `context`: shared background prepended to every assignment; session-specific only{{/if}}
-{{#if customSchemaEnabled}}- `schema`: JTD schema for expected structured output (do not put format rules in assignments){{/if}}
+{{#if customSchemaEnabled}}- `schema`: call-level JTD schema for every task; omit to use each resolved agent's schema{{/if}}
 {{#if isolationEnabled}}- `isolated`: run in isolated env; use when tasks edit overlapping files{{/if}}
 </parameters>
 

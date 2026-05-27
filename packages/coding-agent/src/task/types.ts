@@ -64,6 +64,7 @@ const createTaskItemSchema = (_contextEnabled: boolean) =>
 		id: z.string().max(48).describe("camelcase identifier"),
 		description: z.string().describe("ui label, not seen by subagent"),
 		assignment: z.string().describe(assignmentDescription),
+		agent: z.string().optional().describe("agent override for this task; defaults to top-level agent"),
 	});
 
 /** Single task item for parallel execution (default shape with context enabled). */
@@ -75,7 +76,7 @@ const createTaskSchema = (options: { isolationEnabled: boolean; simpleMode: Task
 	const itemSchema = createTaskItemSchema(contextEnabled);
 
 	let schema = z.object({
-		agent: z.string().describe("agent type"),
+		agent: z.string().describe("default agent type"),
 		tasks: z.array(itemSchema).describe("tasks to execute in parallel"),
 	});
 	if (contextEnabled) {

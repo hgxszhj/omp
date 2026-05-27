@@ -34,6 +34,7 @@ import {
 	type AgentProgress,
 	getTaskSchema,
 	type SingleResult,
+	type TaskItem,
 	type TaskParams,
 	type TaskToolDetails,
 	type TaskToolSchemaInstance,
@@ -43,7 +44,7 @@ import "../tools/review";
 import type { LocalProtocolOptions } from "../internal-urls";
 import { generateCommitMessage } from "../utils/commit-message-generator";
 import * as git from "../utils/git";
-import { discoverAgents, getAgent } from "./discovery";
+import { discoverAgents } from "./discovery";
 import { runSubprocess } from "./executor";
 import { AgentOutputManager } from "./output-manager";
 import { mapWithConcurrencyLimit, Semaphore } from "./parallel";
@@ -203,6 +204,133 @@ function validateTaskModeParams(simpleMode: TaskSimpleMode, params: TaskParams):
 
 	return "task.simple is set to independent, so the task tool does not accept `context` or `schema`. Put all required background and output expectations inside each task assignment or the selected agent definition.";
 }
+interface TaskAgentResolution {
+	agents: AgentDefinition[];
+	error?: undefined;
+}
+
+interface TaskAgentResolutionError {
+	agents?: undefined;
+	error: string;
+}
+
+function isTaskAgentResolutionError(
+	resolution: TaskAgentResolution | TaskAgentResolutionError,
+): resolution is TaskAgentResolutionError {
+	return resolution.error !== undefined;
+}
+
+function effectiveTaskAgentName(params: TaskParams, task: TaskItem): string {
+	return task.agent ?? params.agent;
+}
+
+function taskAgentTarget(task: TaskItem, index: number): string {
+	const id = typeof task.id === "string" && task.id.trim() ? task.id : `index ${index}`;
+	return `task ${id}`;
+}
+
+function formatResolvedAgentBatchLabel(agents: readonly AgentDefinition[]): string {
+	if (agents.length === 0) return "none";
+	const counts = new Map<string, number>();
+	for (const agent of agents) {
+		counts.set(agent.name, (counts.get(agent.name) ?? 0) + 1);
+	}
+	if (counts.size === 1) return agents[0]?.name ?? "none";
+	return `mixed (${Array.from(counts, ([name, count]) => `${name}×${count}`).join(", ")})`;
+}
+
+function formatApprovalAgentSummary(
+	defaultAgent: string | undefined,
+	tasks: readonly (Partial<TaskItem> | undefined)[],
+): { label: string; mixed: boolean } | undefined {
+	const counts = new Map<string, number>();
+	if (tasks.length === 0) {
+		if (defaultAgent) counts.set(defaultAgent, 1);
+	} else {
+		for (const task of tasks) {
+			const agent = task?.agent ?? defaultAgent;
+			if (!agent) continue;
+			counts.set(agent, (counts.get(agent) ?? 0) + 1);
+		}
+	}
+	if (counts.size === 0) return undefined;
+	if (counts.size === 1) {
+		return { label: truncateForPrompt(Array.from(counts.keys())[0] ?? ""), mixed: false };
+	}
+	return {
+		label: `mixed (${Array.from(counts, ([agent, count]) => `${truncateForPrompt(agent)}×${count}`).join(", ")})`,
+		mixed: true,
+	};
+}
+
+function resolveTaskAgents(
+	params: TaskParams,
+	tasks: readonly TaskItem[],
+	agents: readonly AgentDefinition[],
+	options: {
+		disabledAgents: readonly string[];
+		blockedAgent: string | undefined;
+		parentSpawns: string;
+	},
+): TaskAgentResolution | TaskAgentResolutionError {
+	const available = agents.map(agent => agent.name).join(", ") || "none";
+	const enabled =
+		options.disabledAgents.length > 0
+			? agents.filter(agent => !options.disabledAgents.includes(agent.name)).map(agent => agent.name)
+			: agents.map(agent => agent.name);
+	const allowedSpawns =
+		options.parentSpawns === "" || options.parentSpawns === "*"
+			? null
+			: new Set(
+					options.parentSpawns
+						.split(",")
+						.map(name => name.trim())
+						.filter(Boolean),
+				);
+
+	const isSpawnAllowed = (agentName: string): boolean => {
+		if (options.parentSpawns === "") return false;
+		if (options.parentSpawns === "*") return true;
+		return allowedSpawns?.has(agentName) ?? false;
+	};
+
+	const resolvedAgents: AgentDefinition[] = [];
+	for (let index = 0; index < tasks.length; index++) {
+		const task = tasks[index];
+		const agentName = effectiveTaskAgentName(params, task);
+		const target = taskAgentTarget(task, index);
+		const agent = agents.find(agent => agent.name === agentName);
+		if (!agent) {
+			return { error: `Unknown agent "${agentName}" for ${target}. Available: ${available}` };
+		}
+		if (options.disabledAgents.length > 0 && options.disabledAgents.includes(agentName)) {
+			return {
+				error: `Agent "${agentName}" for ${target} is disabled in settings. Enable it via /agents, or use a different agent type.${enabled.length > 0 ? ` Available: ${enabled.join(", ")}` : ""}`,
+			};
+		}
+		if (options.blockedAgent && agentName === options.blockedAgent) {
+			return {
+				error: `Cannot spawn ${options.blockedAgent} agent for ${target} from within itself (recursion prevention). Use a different agent type.`,
+			};
+		}
+		if (!isSpawnAllowed(agentName)) {
+			const allowed = options.parentSpawns === "" ? "none (spawns disabled for this agent)" : options.parentSpawns;
+			return { error: `Cannot spawn '${agentName}' for ${target}. Allowed: ${allowed}` };
+		}
+		resolvedAgents.push(agent);
+	}
+	return { agents: resolvedAgents };
+}
+
+function agentForPlanMode(agent: AgentDefinition, planModeEnabled: boolean): AgentDefinition {
+	if (!planModeEnabled) return agent;
+	return {
+		...agent,
+		systemPrompt: `${planModeSubagentPrompt}\n\n${agent.systemPrompt}`,
+		tools: ["read", "search", "find", "lsp", "web_search"],
+		spawns: undefined,
+	};
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Tool Class
@@ -220,16 +348,31 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	readonly formatApprovalDetails = (args: unknown): string[] => {
 		const params = args as Partial<TaskParams>;
 		const lines: string[] = [];
-		if (typeof params.agent === "string") {
-			lines.push(`Agent: ${truncateForPrompt(params.agent)}`);
-		}
+		const defaultAgent = typeof params.agent === "string" ? params.agent : undefined;
 		const tasks = Array.isArray(params.tasks) ? params.tasks : [];
+		const agentSummary = formatApprovalAgentSummary(defaultAgent, tasks);
+		if (agentSummary) {
+			lines.push(`${agentSummary.mixed ? "Agents" : "Agent"}: ${agentSummary.label}`);
+		}
 		const firstTask = tasks[0];
 		if (firstTask) {
-			lines.push(`Task: ${truncateForPrompt(firstTask.id)}`);
-			lines.push(`Assignment:\n${truncateForPrompt(firstTask.assignment)}`);
+			const taskId = typeof firstTask.id === "string" ? firstTask.id : "(missing)";
+			const firstTaskAgent = firstTask.agent ?? defaultAgent;
+			const taskAgentSuffix =
+				firstTaskAgent && (agentSummary?.mixed === true || firstTask.agent !== undefined)
+					? ` (agent: ${truncateForPrompt(firstTaskAgent)})`
+					: "";
+			lines.push(`Task: ${truncateForPrompt(taskId)}${taskAgentSuffix}`);
+			const assignment = typeof firstTask.assignment === "string" ? firstTask.assignment : "(missing)";
+			lines.push(`Assignment:\n${truncateForPrompt(assignment)}`);
 			if (tasks.length > 1) {
-				lines.push(`+${tasks.length - 1} more task${tasks.length === 2 ? "" : "s"}`);
+				const hiddenTasks = tasks.slice(1);
+				const hiddenAgentSummary = formatApprovalAgentSummary(defaultAgent, hiddenTasks);
+				const hiddenAgentSuffix =
+					hiddenAgentSummary && (agentSummary?.mixed === true || hiddenTasks.some(task => task?.agent))
+						? ` (${hiddenAgentSummary.mixed ? "agents" : "agent"}: ${hiddenAgentSummary.label})`
+						: "";
+				lines.push(`+${tasks.length - 1} more task${tasks.length === 2 ? "" : "s"}${hiddenAgentSuffix}`);
 			}
 		}
 		return lines;
@@ -300,9 +443,28 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			return createTaskModeError(validationError);
 		}
 
+		const taskItems = params.tasks ?? [];
+		if (taskItems.length === 0) {
+			return this.#executeSync(_toolCallId, params, signal, onUpdate);
+		}
+
 		const asyncEnabled = this.session.settings.get("async.enabled");
-		const selectedAgent = this.#discoveredAgents.find(agent => agent.name === params.agent);
-		if (!asyncEnabled || selectedAgent?.blocking === true) {
+		if (!asyncEnabled) {
+			return this.#executeSync(_toolCallId, params, signal, onUpdate);
+		}
+
+		const { agents } = await discoverAgents(this.session.cwd);
+		const agentResolution = resolveTaskAgents(params, taskItems, agents, {
+			disabledAgents: this.session.settings.get("task.disabledAgents") as string[],
+			blockedAgent: this.#blockedAgent,
+			parentSpawns: this.session.getSessionSpawns() ?? "*",
+		});
+		if (isTaskAgentResolutionError(agentResolution)) {
+			return createTaskModeError(agentResolution.error);
+		}
+		const resolvedAgents = agentResolution.agents;
+
+		if (resolvedAgents.some(agent => agent.blocking === true)) {
 			return this.#executeSync(_toolCallId, params, signal, onUpdate);
 		}
 
@@ -314,25 +476,22 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			};
 		}
 
-		const taskItems = params.tasks ?? [];
-		if (taskItems.length === 0) {
-			return this.#executeSync(_toolCallId, params, signal, onUpdate);
-		}
-
 		const outputManager =
 			this.session.agentOutputManager ?? new AgentOutputManager(this.session.getArtifactsDir ?? (() => null));
 		const uniqueIds = await outputManager.allocateBatch(taskItems.map(t => t.id));
-		const fallbackAgentSource =
-			this.#discoveredAgents.find(agent => agent.name === params.agent)?.source ?? "bundled";
 		const progressByTaskId = new Map<string, AgentProgress>();
 		for (let index = 0; index < taskItems.length; index++) {
 			const taskItem = taskItems[index];
+			const resolvedAgent = resolvedAgents[index];
+			if (!taskItem || !resolvedAgent) {
+				throw new Error(`Missing async task preflight data at index ${index}`);
+			}
 			const assignment = taskItem.assignment.trim();
 			progressByTaskId.set(taskItem.id, {
 				index,
 				id: taskItem.id,
-				agent: params.agent,
-				agentSource: fallbackAgentSource,
+				agent: resolvedAgent.name,
+				agentSource: resolvedAgent.source,
 				status: "pending",
 				task: renderSubagentUserPrompt(assignment, simpleMode),
 				assignment,
@@ -524,6 +683,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				? ` Failed to schedule ${failedSchedules.length} task${failedSchedules.length === 1 ? "" : "s"}.`
 				: "";
 
+		const agentBatchLabel = formatResolvedAgentBatchLabel(resolvedAgents);
 		const ircEnabled = this.session.settings.get("irc.enabled") === true;
 		const taskIdByItemId = new Map<string, string>();
 		for (let i = 0; i < taskItems.length; i++) {
@@ -532,8 +692,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const startedListing = startedJobs
 			.map(({ taskId, jobId }) => {
 				const id = taskIdByItemId.get(taskId) ?? taskId;
-				const desc = progressByTaskId.get(taskId)?.description;
-				const prefix = `- \`${id}\` (job \`${jobId}\`)`;
+				const progress = progressByTaskId.get(taskId);
+				const desc = progress?.description;
+				const prefix = `- \`${id}\` (${progress?.agent ?? "unknown"}, job \`${jobId}\`)`;
 				return desc ? `${prefix} — ${desc}` : prefix;
 			})
 			.join("\n");
@@ -545,7 +706,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			content: [
 				{
 					type: "text",
-					text: `Started ${startedJobs.length} background task job${startedJobs.length === 1 ? "" : "s"} using ${params.agent}.${scheduleFailureSummary} Results will be delivered when complete.\n${startedListing}\n${coordinationHint}`,
+					text: `Started ${startedJobs.length} background task job${startedJobs.length === 1 ? "" : "s"} using ${agentBatchLabel}.${scheduleFailureSummary} Results will be delivered when complete.\n${startedListing}\n${coordinationHint}`,
 				},
 			],
 			details: {
@@ -567,7 +728,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	): Promise<AgentToolResult<TaskToolDetails>> {
 		const startTime = Date.now();
 		const { agents, projectAgentsDir } = await discoverAgents(this.session.cwd);
-		const { agent: agentName, context, schema: outputSchema } = params;
+		const { context, schema: outputSchema } = params;
 		const simpleMode = this.#getTaskSimpleMode();
 		const { contextEnabled, customSchemaEnabled } = getTaskSimpleModeCapabilities(simpleMode);
 		const sharedContext = contextEnabled ? context?.trim() : undefined;
@@ -595,74 +756,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				},
 			};
 		}
-
-		// Validate agent exists
-		const agent = getAgent(agents, agentName);
-		if (!agent) {
-			const available = agents.map(a => a.name).join(", ") || "none";
-			return {
-				content: [
-					{
-						type: "text",
-						text: `Unknown agent "${agentName}". Available: ${available}`,
-					},
-				],
-				details: {
-					projectAgentsDir,
-					results: [],
-					totalDurationMs: 0,
-				},
-			};
-		}
-
-		// Check if agent is disabled in settings
-		const disabledAgents = this.session.settings.get("task.disabledAgents") as string[];
-		if (disabledAgents.length > 0 && disabledAgents.includes(agentName)) {
-			const enabled = agents.filter(a => !disabledAgents.includes(a.name)).map(a => a.name);
-			return {
-				content: [
-					{
-						type: "text",
-						text: `Agent "${agentName}" is disabled in settings. Enable it via /agents, or use a different agent type.${enabled.length > 0 ? ` Available: ${enabled.join(", ")}` : ""}`,
-					},
-				],
-				details: {
-					projectAgentsDir,
-					results: [],
-					totalDurationMs: 0,
-				},
-			};
-		}
-
-		const planModeState = this.session.getPlanModeState?.();
-		const planModeTools = ["read", "search", "find", "lsp", "web_search"];
-		const effectiveAgent: typeof agent = planModeState?.enabled
-			? {
-					...agent,
-					systemPrompt: `${planModeSubagentPrompt}\n\n${agent.systemPrompt}`,
-					tools: planModeTools,
-					spawns: undefined,
-				}
-			: agent;
-
-		// Apply per-agent model override from settings (highest priority)
-		const agentModelOverrides = this.session.settings.get("task.agentModelOverrides");
-		const settingsModelOverride = agentModelOverrides[agentName];
-		const parentActiveModelPattern = this.session.getActiveModelString?.();
-		const modelOverride = resolveAgentModelPatterns({
-			settingsOverride: settingsModelOverride,
-			agentModel: effectiveAgent.model,
-			settings: this.session.settings,
-			activeModelPattern: parentActiveModelPattern,
-			fallbackModelPattern: this.session.getModelString?.(),
-		});
-		const thinkingLevelOverride = effectiveAgent.thinkingLevel;
-
-		// Output schema priority: task call > agent frontmatter > inherited parent session.
-		// task.simple can disable the task-call override while leaving agent/session schemas intact.
-		const effectiveOutputSchema = customSchemaEnabled
-			? (outputSchema ?? effectiveAgent.output ?? this.session.outputSchema)
-			: (effectiveAgent.output ?? this.session.outputSchema);
 
 		// Handle empty or missing tasks
 		if (!params.tasks || params.tasks.length === 0) {
@@ -731,6 +824,23 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			};
 		}
 
+		const agentResolution = resolveTaskAgents(params, tasks, agents, {
+			disabledAgents: this.session.settings.get("task.disabledAgents") as string[],
+			blockedAgent: this.#blockedAgent,
+			parentSpawns: this.session.getSessionSpawns() ?? "*",
+		});
+		if (isTaskAgentResolutionError(agentResolution)) {
+			return {
+				content: [{ type: "text", text: agentResolution.error }],
+				details: {
+					projectAgentsDir,
+					results: [],
+					totalDurationMs: Date.now() - startTime,
+				},
+			};
+		}
+		const resolvedAgents = agentResolution.agents;
+
 		let repoRoot: string | null = null;
 		let baseline: WorktreeBaseline | null = null;
 		if (isIsolated) {
@@ -790,44 +900,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		};
 
 		try {
-			// Check self-recursion prevention
-			if (this.#blockedAgent && agentName === this.#blockedAgent) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Cannot spawn ${this.#blockedAgent} agent from within itself (recursion prevention). Use a different agent type.`,
-						},
-					],
-					details: {
-						projectAgentsDir,
-						results: [],
-						totalDurationMs: Date.now() - startTime,
-					},
-				};
-			}
-
-			// Check spawn restrictions from parent
-			const parentSpawns = this.session.getSessionSpawns() ?? "*";
-			const allowedSpawns = parentSpawns.split(",").map(s => s.trim());
-			const isSpawnAllowed = (): boolean => {
-				if (parentSpawns === "") return false; // Empty = deny all
-				if (parentSpawns === "*") return true; // Wildcard = allow all
-				return allowedSpawns.includes(agentName);
-			};
-
-			if (!isSpawnAllowed()) {
-				const allowed = parentSpawns === "" ? "none (spawns disabled for this agent)" : parentSpawns;
-				return {
-					content: [{ type: "text", text: `Cannot spawn '${agentName}'. Allowed: ${allowed}` }],
-					details: {
-						projectAgentsDir,
-						results: [],
-						totalDurationMs: Date.now() - startTime,
-					},
-				};
-			}
-
 			// Write parent conversation context for subagents. When IRC is available,
 			// subagents should ask live peers instead of reading a stale markdown dump.
 			await fs.mkdir(effectiveArtifactsDir, { recursive: true });
@@ -849,32 +921,62 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					this.session.agentOutputManager ?? new AgentOutputManager(this.session.getArtifactsDir ?? (() => null));
 				uniqueIds = await outputManager.allocateBatch(tasks.map(t => t.id));
 			}
-			const tasksWithUniqueIds = tasks.map((t, i) => ({ ...t, id: uniqueIds[i] }));
+			const tasksWithUniqueIds = tasks.map((task, i): TaskItem => ({ ...task, id: uniqueIds[i] ?? task.id }));
 
 			const availableSkills = [...(this.session.skills ?? [])];
-			// Resolve autoload skills from agent definition against available skills
-			const resolvedAutoloadSkills =
-				agent.autoloadSkills?.length && availableSkills.length > 0
-					? agent.autoloadSkills
-							.map(name => availableSkills.find(s => s.name === name))
-							.filter((s): s is NonNullable<typeof s> => s !== undefined)
-					: [];
 			const contextFiles = this.session.contextFiles?.filter(
 				file => path.basename(file.path).toLowerCase() !== "agents.md",
 			);
 			const promptTemplates = this.session.promptTemplates;
 			const parentEvalSessionId = this.session.getEvalSessionId?.() ?? undefined;
 			const mcpManager = this.session.mcpManager ?? MCPManager.instance();
+			const planModeEnabled = this.session.getPlanModeState?.()?.enabled === true;
+			const agentModelOverrides = this.session.settings.get("task.agentModelOverrides");
+			const parentActiveModelPattern = this.session.getActiveModelString?.();
+			const fallbackModelPattern = this.session.getModelString?.();
+			const taskExecutions = tasksWithUniqueIds.map((task, i) => {
+				const resolvedAgent = resolvedAgents[i];
+				if (!resolvedAgent) {
+					throw new Error(`Missing resolved agent for task ${task.id}`);
+				}
+				const effectiveAgent = agentForPlanMode(resolvedAgent, planModeEnabled);
+				const modelOverride = resolveAgentModelPatterns({
+					settingsOverride: agentModelOverrides[resolvedAgent.name],
+					agentModel: effectiveAgent.model,
+					settings: this.session.settings,
+					activeModelPattern: parentActiveModelPattern,
+					fallbackModelPattern,
+				});
+				const effectiveOutputSchema = customSchemaEnabled
+					? (outputSchema ?? effectiveAgent.output ?? this.session.outputSchema)
+					: (effectiveAgent.output ?? this.session.outputSchema);
+				const autoloadSkills =
+					resolvedAgent.autoloadSkills?.length && availableSkills.length > 0
+						? resolvedAgent.autoloadSkills
+								.map(name => availableSkills.find(skill => skill.name === name))
+								.filter((skill): skill is NonNullable<typeof skill> => skill !== undefined)
+						: [];
+				return {
+					task,
+					agent: resolvedAgent,
+					effectiveAgent,
+					modelOverride,
+					thinkingLevelOverride: effectiveAgent.thinkingLevel,
+					effectiveOutputSchema,
+					autoloadSkills,
+				};
+			});
 
 			// Initialize progress for all tasks
-			for (let i = 0; i < tasksWithUniqueIds.length; i++) {
-				const taskItem = tasksWithUniqueIds[i];
+			for (let i = 0; i < taskExecutions.length; i++) {
+				const execution = taskExecutions[i];
+				const taskItem = execution.task;
 				const assignment = taskItem.assignment.trim();
 				progressMap.set(i, {
 					index: i,
 					id: taskItem.id,
-					agent: agentName,
-					agentSource: agent.source,
+					agent: execution.agent.name,
+					agentSource: execution.agent.source,
 					status: "pending",
 					task: renderSubagentUserPrompt(assignment, simpleMode),
 					assignment,
@@ -884,13 +986,22 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					tokens: 0,
 					cost: 0,
 					durationMs: 0,
-					modelOverride,
+					modelOverride: execution.modelOverride,
 					description: taskItem.description,
 				});
 			}
 			emitProgress();
 
-			const runTask = async (task: (typeof tasksWithUniqueIds)[number], index: number) => {
+			const runTask = async (execution: (typeof taskExecutions)[number], index: number) => {
+				const {
+					task,
+					agent,
+					effectiveAgent,
+					modelOverride,
+					thinkingLevelOverride,
+					effectiveOutputSchema,
+					autoloadSkills,
+				} = execution;
 				if (!isIsolated) {
 					return runSubprocess({
 						cwd: this.session.cwd,
@@ -925,7 +1036,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						mcpManager,
 						contextFiles,
 						skills: availableSkills,
-						autoloadSkills: resolvedAutoloadSkills,
+						autoloadSkills,
 						workspaceTree: this.session.workspaceTree,
 						promptTemplates,
 						localProtocolOptions,
@@ -982,7 +1093,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						mcpManager,
 						contextFiles,
 						skills: availableSkills,
-						autoloadSkills: resolvedAutoloadSkills,
+						autoloadSkills,
 						workspaceTree: this.session.workspaceTree,
 						promptTemplates,
 						localProtocolOptions,
@@ -1070,7 +1181,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 
 			// Execute in parallel with concurrency limit
 			const { results: partialResults, aborted } = await mapWithConcurrencyLimit(
-				tasksWithUniqueIds,
+				taskExecutions,
 				maxConcurrency,
 				runTask,
 				signal,
@@ -1081,13 +1192,14 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				if (result !== undefined) {
 					return result;
 				}
-				const task = tasksWithUniqueIds[index];
+				const execution = taskExecutions[index];
+				const task = execution.task;
 				const assignment = task.assignment.trim();
 				return {
 					index,
 					id: task.id,
-					agent: agentName,
-					agentSource: agent.source,
+					agent: execution.agent.name,
+					agentSource: execution.agent.source,
 					task: renderSubagentUserPrompt(assignment, simpleMode),
 					assignment,
 					description: task.description,
@@ -1097,7 +1209,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					truncated: false,
 					durationMs: 0,
 					tokens: 0,
-					modelOverride,
+					modelOverride: execution.modelOverride,
 					error: "Cancelled before start",
 					aborted: true,
 					abortReason: "Cancelled before start",
@@ -1315,7 +1427,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				duration: formatDuration(totalDuration),
 				summaries,
 				outputIds,
-				agentName,
+				agentName: formatResolvedAgentBatchLabel(resolvedAgents),
 				mergeSummary,
 			});
 
