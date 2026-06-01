@@ -29,6 +29,101 @@ export interface ScopedModel {
 	explicitThinkingLevel: boolean;
 }
 
+export interface ModelScopeEntry {
+	model: Model<Api>;
+}
+
+function getModelKey(model: Model<Api>): string {
+	return `${model.provider}/${model.id}`;
+}
+
+interface ResolvedScopedModel<T extends Model<Api>> {
+	model: T;
+	key: string;
+	candidateIndex: number;
+	scopeIndex: number;
+}
+
+function findScopedModelCandidateIndex<T extends Model<Api>>(
+	models: readonly T[],
+	scoped: ModelScopeEntry,
+	resolved: T,
+): number {
+	const exactIndex = models.findIndex(candidate => modelsAreEqual(candidate, resolved));
+	if (exactIndex !== -1) return exactIndex;
+
+	return models.findIndex(candidate => {
+		const resolvedFromCandidate = resolveProviderModelReference(scoped.model.provider, scoped.model.id, [candidate]);
+		return modelsAreEqual(resolvedFromCandidate, resolved);
+	});
+}
+
+function resolveScopedModels<T extends Model<Api>>(
+	models: readonly T[],
+	scopedModels: readonly ModelScopeEntry[],
+): ResolvedScopedModel<T>[] {
+	const resolved: ResolvedScopedModel<T>[] = [];
+	for (let scopeIndex = 0; scopeIndex < scopedModels.length; scopeIndex += 1) {
+		const scoped = scopedModels[scopeIndex];
+		const model = resolveProviderModelReference(scoped.model.provider, scoped.model.id, models);
+		if (!model) continue;
+		const candidateIndex = findScopedModelCandidateIndex(models, scoped, model);
+		if (candidateIndex === -1) continue;
+		resolved.push({
+			model,
+			key: getModelKey(model),
+			candidateIndex,
+			scopeIndex,
+		});
+	}
+	return resolved;
+}
+
+export function isModelInScope(model: Model<Api>, scopedModels: readonly ModelScopeEntry[] | undefined): boolean {
+	if (scopedModels === undefined) return true;
+	return scopedModels.some(scoped => modelsAreEqual(scoped.model, model));
+}
+
+export function filterModelsByScope<T extends Model<Api>>(
+	models: readonly T[],
+	scopedModels: readonly ModelScopeEntry[] | undefined,
+): T[] {
+	if (scopedModels === undefined) return [...models];
+	const result: T[] = [];
+	const seen = new Set<string>();
+	const resolved = resolveScopedModels(models, scopedModels).sort((a, b) => {
+		if (a.candidateIndex !== b.candidateIndex) return a.candidateIndex - b.candidateIndex;
+		return a.scopeIndex - b.scopeIndex;
+	});
+	for (const entry of resolved) {
+		if (seen.has(entry.key)) continue;
+		seen.add(entry.key);
+		result.push(entry.model);
+	}
+	return result;
+}
+
+export function filterModelsByScopeOrder<T extends Model<Api>>(
+	models: readonly T[],
+	scopedModels: readonly ModelScopeEntry[] | undefined,
+): T[] {
+	if (scopedModels === undefined) return [...models];
+	const result: T[] = [];
+	const seen = new Set<string>();
+	for (const entry of resolveScopedModels(models, scopedModels)) {
+		if (seen.has(entry.key)) continue;
+		seen.add(entry.key);
+		result.push(entry.model);
+	}
+	return result;
+}
+
+export function formatModelScope(scopedModels: readonly ModelScopeEntry[] | undefined): string {
+	if (scopedModels === undefined) return "all available models";
+	if (scopedModels.length === 0) return "no models";
+	return scopedModels.map(scoped => formatModelString(scoped.model)).join(", ");
+}
+
 /**
  * Parse a model string in "provider/modelId" format.
  * Returns undefined if the format is invalid.
@@ -56,11 +151,19 @@ export function parseModelString(
  * Format a model as "provider/modelId" string.
  */
 export function formatModelString(model: Model<Api>): string {
-	return `${model.provider}/${model.id}`;
+	return getModelKey(model);
 }
 
 export function formatModelSelectorValue(selector: string, thinkingLevel: ThinkingLevel | undefined): string {
 	return thinkingLevel && thinkingLevel !== ThinkingLevel.Inherit ? `${selector}:${thinkingLevel}` : selector;
+}
+
+function containsGlobCharacters(pattern: string): boolean {
+	return pattern.includes("*") || pattern.includes("?") || pattern.includes("[");
+}
+
+function shouldMatchBareModelIdForGlob(pattern: string): boolean {
+	return !pattern.includes("/");
 }
 
 function getOpenRouterRouteSuffix(modelId: string): { baseId: string; suffix: string } | undefined {
@@ -109,7 +212,7 @@ function getOpenRouterFallbackModelIds(modelId: string): string[] {
 	return orderedCandidates;
 }
 
-function cloneModelWithRequestedId(model: Model<Api>, requestedId: string): Model<Api> {
+function cloneModelWithRequestedId<T extends Model<Api>>(model: T, requestedId: string): T {
 	return {
 		...model,
 		id: requestedId,
@@ -118,15 +221,15 @@ function cloneModelWithRequestedId(model: Model<Api>, requestedId: string): Mode
 }
 
 const kProviderModelIndex = Symbol("model-resolver.providerIndex");
-type ModelsWithProviderIndex = readonly Model<Api>[] & {
-	[kProviderModelIndex]?: Map<string, Model<Api> | null>;
+type ModelsWithProviderIndex<T extends Model<Api>> = readonly T[] & {
+	[kProviderModelIndex]?: Map<string, T | null>;
 };
 
-function getProviderModelIndex(availableModels: readonly Model<Api>[]): Map<string, Model<Api> | null> {
-	const tagged = availableModels as ModelsWithProviderIndex;
+function getProviderModelIndex<T extends Model<Api>>(availableModels: readonly T[]): Map<string, T | null> {
+	const tagged = availableModels as ModelsWithProviderIndex<T>;
 	const cached = tagged[kProviderModelIndex];
 	if (cached) return cached;
-	const index = new Map<string, Model<Api> | null>();
+	const index = new Map<string, T | null>();
 	for (const m of availableModels) {
 		const key = `${m.provider.toLowerCase()}\u0000${m.id.toLowerCase()}`;
 		if (index.has(key)) {
@@ -139,11 +242,11 @@ function getProviderModelIndex(availableModels: readonly Model<Api>[]): Map<stri
 	return index;
 }
 
-export function resolveProviderModelReference(
+export function resolveProviderModelReference<T extends Model<Api>>(
 	provider: string,
 	modelId: string,
-	availableModels: readonly Model<Api>[],
-): Model<Api> | undefined {
+	availableModels: readonly T[],
+): T | undefined {
 	const normalizedProvider = provider.trim().toLowerCase();
 	const normalizedModelId = modelId.trim().toLowerCase();
 	if (!normalizedProvider || !normalizedModelId) {
@@ -181,6 +284,10 @@ export interface ModelMatchPreferences {
 	usageOrder?: string[];
 	/** Providers to deprioritize when no recent usage is available. */
 	deprioritizeProviders?: string[];
+}
+
+export interface ResolveModelScopeOptions {
+	warnOnNoMatch?: boolean;
 }
 
 export type CanonicalModelRegistry = Partial<
@@ -717,9 +824,10 @@ export function resolveModelOverride(
 	modelPatterns: string[],
 	modelRegistry: ModelLookupRegistry,
 	settings?: Settings,
+	scopedModels?: readonly ModelScopeEntry[],
 ): { model?: Model<Api>; thinkingLevel?: ThinkingLevel; explicitThinkingLevel: boolean } {
 	if (modelPatterns.length === 0) return { explicitThinkingLevel: false };
-	const availableModels = modelRegistry.getAvailable();
+	const availableModels = filterModelsByScope(modelRegistry.getAvailable(), scopedModels);
 	const matchPreferences = { usageOrder: settings?.getStorage()?.getModelUsageOrder() };
 	for (const pattern of modelPatterns) {
 		const { model, thinkingLevel, explicitThinkingLevel } = resolveModelRoleValue(pattern, availableModels, {
@@ -760,14 +868,35 @@ export async function resolveModelOverrideWithAuthFallback(
 	parentActiveModelPattern: string | undefined,
 	modelRegistry: ModelLookupRegistry & Pick<ModelRegistry, "getApiKey">,
 	settings?: Settings,
+	scopedModels?: readonly ModelScopeEntry[],
 ): Promise<{
 	model?: Model<Api>;
 	thinkingLevel?: ThinkingLevel;
 	explicitThinkingLevel: boolean;
 	authFallbackUsed: boolean;
+	fallbackReason?: "auth" | "scope";
 }> {
-	const primary = resolveModelOverride(modelPatterns, modelRegistry, settings);
-	if (!primary.model || !parentActiveModelPattern) {
+	const primary = resolveModelOverride(modelPatterns, modelRegistry, settings, scopedModels);
+	if (!primary.model) {
+		if (scopedModels === undefined || !parentActiveModelPattern) {
+			return { ...primary, authFallbackUsed: false };
+		}
+		const unscopedPrimary = resolveModelOverride(modelPatterns, modelRegistry, settings);
+		if (!unscopedPrimary.model) {
+			return { ...primary, authFallbackUsed: false };
+		}
+		const fallback = resolveModelOverride([parentActiveModelPattern], modelRegistry, settings, scopedModels);
+		if (!fallback.model) {
+			return { ...primary, authFallbackUsed: false };
+		}
+		const fallbackKey = await modelRegistry.getApiKey(fallback.model);
+		if (fallbackKey !== kNoAuth && !isAuthenticated(fallbackKey)) {
+			return { ...primary, authFallbackUsed: false };
+		}
+		return { ...fallback, authFallbackUsed: false, fallbackReason: "scope" };
+	}
+
+	if (!parentActiveModelPattern) {
 		return { ...primary, authFallbackUsed: false };
 	}
 
@@ -776,7 +905,7 @@ export async function resolveModelOverrideWithAuthFallback(
 		return { ...primary, authFallbackUsed: false };
 	}
 
-	const fallback = resolveModelOverride([parentActiveModelPattern], modelRegistry, settings);
+	const fallback = resolveModelOverride([parentActiveModelPattern], modelRegistry, settings, scopedModels);
 	if (!fallback.model) {
 		return { ...primary, authFallbackUsed: false };
 	}
@@ -784,11 +913,11 @@ export async function resolveModelOverrideWithAuthFallback(
 		return { ...primary, authFallbackUsed: false };
 	}
 	const fallbackKey = await modelRegistry.getApiKey(fallback.model);
-	if (!isAuthenticated(fallbackKey)) {
+	if (fallbackKey !== kNoAuth && !isAuthenticated(fallbackKey)) {
 		return { ...primary, authFallbackUsed: false };
 	}
 
-	return { ...fallback, authFallbackUsed: true };
+	return { ...fallback, authFallbackUsed: true, fallbackReason: "auth" };
 }
 
 /**
@@ -855,18 +984,20 @@ function resolveExactCanonicalScopePattern(
  * The algorithm tries to match the full pattern first, then progressively
  * strips colon-suffixes to find a match.
  */
-export async function resolveModelScope(
+export function resolveModelScopeSync(
 	patterns: string[],
 	modelRegistry: Pick<ModelRegistry, "getAvailable" | "getCanonicalVariants">,
 	preferences?: ModelMatchPreferences,
-): Promise<ScopedModel[]> {
+	options?: ResolveModelScopeOptions,
+): ScopedModel[] {
 	const availableModels = modelRegistry.getAvailable();
 	const context = buildPreferenceContext(availableModels, preferences);
 	const scopedModels: ScopedModel[] = [];
+	const warnOnNoMatch = options?.warnOnNoMatch !== false;
 
 	for (const pattern of patterns) {
 		// Check if pattern contains glob characters
-		if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
+		if (containsGlobCharacters(pattern)) {
 			// Extract optional thinking level suffix (e.g., "provider/*:high")
 			const colonIdx = pattern.lastIndexOf(":");
 			let globPattern = pattern;
@@ -883,16 +1014,20 @@ export async function resolveModelScope(
 				}
 			}
 
-			// Match against "provider/modelId" format OR just model ID
-			// This allows "*sonnet*" to match without requiring "anthropic/*sonnet*"
+			const glob = new Bun.Glob(globPattern.toLowerCase());
+			const matchModelId = shouldMatchBareModelIdForGlob(globPattern);
+
+			// Slash globs match only "provider/modelId".
+			// Unqualified globs still match bare IDs, so "*sonnet*" works without "anthropic/*sonnet*".
 			const matchingModels = availableModels.filter(m => {
 				const fullId = `${m.provider}/${m.id}`;
-				const glob = new Bun.Glob(globPattern.toLowerCase());
-				return glob.match(fullId.toLowerCase()) || glob.match(m.id.toLowerCase());
+				return glob.match(fullId.toLowerCase()) || (matchModelId && glob.match(m.id.toLowerCase()));
 			});
 
 			if (matchingModels.length === 0) {
-				logger.warn(`No models match pattern "${pattern}"`);
+				if (warnOnNoMatch) {
+					logger.warn(`No models match pattern "${pattern}"`);
+				}
 				continue;
 			}
 
@@ -935,11 +1070,15 @@ export async function resolveModelScope(
 		);
 
 		if (warning) {
-			logger.warn(warning);
+			if (warnOnNoMatch) {
+				logger.warn(warning);
+			}
 		}
 
 		if (!model) {
-			logger.warn(`No models match pattern "${pattern}"`);
+			if (warnOnNoMatch) {
+				logger.warn(`No models match pattern "${pattern}"`);
+			}
 			continue;
 		}
 
@@ -956,6 +1095,15 @@ export async function resolveModelScope(
 	}
 
 	return scopedModels;
+}
+
+export async function resolveModelScope(
+	patterns: string[],
+	modelRegistry: Pick<ModelRegistry, "getAvailable" | "getCanonicalVariants">,
+	preferences?: ModelMatchPreferences,
+	options?: ResolveModelScopeOptions,
+): Promise<ScopedModel[]> {
+	return resolveModelScopeSync(patterns, modelRegistry, preferences, options);
 }
 
 /**
@@ -980,7 +1128,7 @@ export async function resolveAllowedModels(
 	if (!patterns || patterns.length === 0) {
 		return available;
 	}
-	const scoped = await resolveModelScope(patterns, modelRegistry, preferences);
+	const scoped = resolveModelScopeSync(patterns, modelRegistry, preferences);
 	if (scoped.length === 0) {
 		return [];
 	}
