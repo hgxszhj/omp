@@ -3,9 +3,34 @@ import { Container, Text } from "@oh-my-pi/pi-tui";
 import { InternalUrlRouter } from "../../internal-urls";
 import { getLanguageFromPath, theme } from "../../modes/theme/theme";
 import { splitPathAndSel } from "../../tools/path-utils";
-import { PREVIEW_LIMITS, shortenPath } from "../../tools/render-utils";
+import {
+	extractPartialJsonString,
+	PREVIEW_LIMITS,
+	partialJsonStringFieldIsComplete,
+	shortenPath,
+} from "../../tools/render-utils";
 import { renderCodeCell } from "../../tui";
 import type { ToolExecutionHandle } from "./tool-execution";
+
+const PARTIAL_JSON_READ_TARGET_KEYS = ["path", "file_path"] as const;
+
+function couldBecomeInternalUrl(targetPrefix: string): boolean {
+	const lower = targetPrefix.toLowerCase();
+	if (lower.length === 0) return true;
+	if (lower.includes("://")) return false;
+	return InternalUrlRouter.instance()
+		.schemes()
+		.some(scheme => `${scheme}://`.startsWith(lower));
+}
+
+function extractClassifiablePartialReadTarget(partialJson: string): string | undefined {
+	for (const key of PARTIAL_JSON_READ_TARGET_KEYS) {
+		const target = extractPartialJsonString(partialJson, key);
+		if (target === undefined) continue;
+		if (partialJsonStringFieldIsComplete(partialJson, key) || !couldBecomeInternalUrl(target)) return target;
+	}
+	return undefined;
+}
 
 /**
  * Read calls whose target is resolved through {@link InternalUrlRouter} are
@@ -16,11 +41,19 @@ import type { ToolExecutionHandle } from "./tool-execution";
 function readArgsTarget(args: unknown): string | undefined {
 	if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
 	const record = args as Record<string, unknown>;
-	return typeof record.path === "string"
-		? record.path
-		: typeof record.file_path === "string"
-			? record.file_path
-			: undefined;
+	if (typeof record.path === "string") return record.path;
+	if (typeof record.file_path === "string") return record.file_path;
+	// Streaming fallback: `event-controller.ts` forwards the raw partialJson
+	// buffer on the args so we can route the read (filesystem vs internal URL)
+	// before the throttled structured `arguments` parse catches up on providers
+	// that stream small tool-call deltas. Do not classify prefixes that could
+	// still become an internal URL (`s` -> `skill://...`); otherwise the first
+	// partial delta can lock the call into a read group that internal URL reads
+	// intentionally avoid.
+	if (typeof record.__partialJson === "string") {
+		return extractClassifiablePartialReadTarget(record.__partialJson);
+	}
+	return undefined;
 }
 
 export function readArgsHaveTarget(args: unknown): boolean {
@@ -38,6 +71,7 @@ type ReadRenderArgs = {
 	file_path?: string;
 	// Legacy field from the old schema; tolerated for rebuilt transcripts.
 	sel?: string;
+	__partialJson?: string;
 };
 
 type ReadToolSuffixResolution = {
@@ -92,7 +126,14 @@ export class ReadToolGroupComponent extends Container implements ToolExecutionHa
 
 	updateArgs(args: ReadRenderArgs, toolCallId?: string): void {
 		if (!toolCallId) return;
-		const basePath = args.file_path || args.path || "";
+		const basePath =
+			args.file_path ||
+			args.path ||
+			(args.__partialJson
+				? (extractPartialJsonString(args.__partialJson, "path") ??
+					extractPartialJsonString(args.__partialJson, "file_path") ??
+					"")
+				: "");
 		const rawPath = args.sel ? `${basePath}:${args.sel}` : basePath;
 		const entry: ReadEntry = this.#entries.get(toolCallId) ?? {
 			toolCallId,
