@@ -339,6 +339,30 @@ function isCompiledGrammarTooLargeStrictError(
 	);
 }
 
+const THINKING_SPACE_PERIOD_ARTIFACT_REGEX = / \.(?=\s+[A-Z])/g;
+const THINKING_SPACE_PERIOD_ARTIFACT_AT_START_REGEX = /^ ?\.(?=\s+[A-Z])/;
+
+function shouldNormalizeThinkingSpacePeriodArtifacts(model: Model<"openai-completions">): boolean {
+	return (
+		model.provider === "deepseek" ||
+		model.provider === "qwen-portal" ||
+		model.provider === "minimax-code" ||
+		model.provider === "minimax-code-cn" ||
+		/deepseek|qwen|qwq|minimax/i.test(model.id)
+	);
+}
+
+// Some Chinese-origin reasoning models emit a tokenizer/chat-template artifact as
+// a space followed by a period between English sentences inside thinking streams.
+function normalizeThinkingSpacePeriodArtifacts(text: string): string {
+	if (!text.includes(" .")) return text;
+	return text.replace(THINKING_SPACE_PERIOD_ARTIFACT_REGEX, ".");
+}
+
+function startsWithThinkingSpacePeriodArtifact(text: string): boolean {
+	return THINKING_SPACE_PERIOD_ARTIFACT_AT_START_REGEX.test(text);
+}
+
 // DeepSeek models leak chat-template special tokens (e.g. `<｜tool_calls_begin｜>`,
 // `<｜DSML｜tool_calls｜>`) into visible `content` deltas when hosted behind providers
 // (such as NVIDIA NIM) that don't strip them server-side. The structured `tool_calls`
@@ -533,6 +557,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 			stream.push({ type: "start", partial: output });
 
 			const parseMiniMaxThinkTags = model.provider === "minimax-code" || model.provider === "minimax-code-cn";
+			const cleanupThinkingSpacePeriodArtifacts = shouldNormalizeThinkingSpacePeriodArtifacts(model);
 			// Some OpenAI-compatible DeepSeek hosts (including NVIDIA NIM and DeepSeek's
 			// native API) leak chat-template tool-call markers in `delta.content` even
 			// though tool calls are also surfaced structurally. Strip the leaked markers
@@ -544,6 +569,8 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 			const pendingToolCallBlocks: ToolCallStreamBlock[] = [];
 			const toolCallBlockByIndex = new Map<number, ToolCallStreamBlock>();
 			let currentBlock: OpenAIStreamBlock | undefined;
+			let hasPendingThinkingSpace = false;
+			let pendingThinkingSpaceSignature: string | undefined;
 			const blockIndex = (block: OpenAIStreamBlock | undefined): number => {
 				if (!block) return Math.max(0, output.content.length - 1);
 				return output.content.indexOf(block);
@@ -570,6 +597,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 			};
 			const finishCurrentBlock = (block: OpenAIStreamBlock | undefined): void => {
 				if (!block) return;
+				if (block.type === "thinking") flushPendingThinkingSpace();
 				const contentIndex = blockIndex(block);
 				if (contentIndex < 0) return;
 				if (block.type === "text") {
@@ -632,6 +660,14 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 				});
 			};
 
+			function flushPendingThinkingSpace(): void {
+				if (!hasPendingThinkingSpace) return;
+				const signature = pendingThinkingSpaceSignature;
+				hasPendingThinkingSpace = false;
+				pendingThinkingSpaceSignature = undefined;
+				appendThinking(output, stream, " ", signature);
+			}
+
 			const appendTextDelta = (text: string): void => {
 				if (!text) return;
 				if (!firstTokenTime) firstTokenTime = Date.now();
@@ -639,8 +675,30 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 			};
 			const appendThinkingDelta = (thinking: string, signature?: string): void => {
 				if (!thinking) return;
+				if (!cleanupThinkingSpacePeriodArtifacts) {
+					if (!firstTokenTime) firstTokenTime = Date.now();
+					appendThinking(output, stream, thinking, signature);
+					return;
+				}
+
+				if (hasPendingThinkingSpace) {
+					if (pendingThinkingSpaceSignature === signature && startsWithThinkingSpacePeriodArtifact(thinking)) {
+						hasPendingThinkingSpace = false;
+						pendingThinkingSpaceSignature = undefined;
+					} else {
+						flushPendingThinkingSpace();
+					}
+				}
+
+				let normalized = normalizeThinkingSpacePeriodArtifacts(thinking);
+				if (normalized.endsWith(" ")) {
+					normalized = normalized.slice(0, -1);
+					hasPendingThinkingSpace = true;
+					pendingThinkingSpaceSignature = signature;
+				}
+				if (!normalized) return;
 				if (!firstTokenTime) firstTokenTime = Date.now();
-				appendThinking(output, stream, thinking, signature);
+				appendThinking(output, stream, normalized, signature);
 			};
 
 			let deepseekStripBuffer = "";
@@ -897,6 +955,7 @@ export const streamOpenAICompletions: StreamFunction<"openai-completions"> = (
 			if (stripDeepseekChatTemplateTokens) {
 				flushDeepseekStripBuffer(true);
 			}
+			flushPendingThinkingSpace();
 
 			if (currentBlock?.type === "toolCall") {
 				finishPendingToolCallBlocks();
