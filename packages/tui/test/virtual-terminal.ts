@@ -184,6 +184,10 @@ export class VirtualTerminal implements Terminal {
 		// No-op for virtual terminal
 	}
 
+	set onHangulCompatibilityJamoWidthChanged(_: (() => void) | undefined) {
+		// No-op for virtual terminal — test terminals never probe jamo width
+	}
+
 	moveBy(lines: number): void {
 		if (lines > 0) {
 			// Move down

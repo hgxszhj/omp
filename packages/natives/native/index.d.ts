@@ -462,7 +462,7 @@ export declare function executeShell(options: ShellExecuteOptions, onChunk?: ((e
  * Preserves ANSI state so the `after` segment renders correctly after
  * truncation.
  */
-export declare function extractSegments(line: string, beforeEnd: number, afterStart: number, afterLen: number, strictAfter: boolean, tabWidth: number): ExtractSegmentsResult
+export declare function extractSegments(line: string, beforeEnd: number, afterStart: number, afterLen: number, strictAfter: boolean, tabWidth: number, hangulCompatJamoWidthOverride?: number | undefined | null): ExtractSegmentsResult
 
 /** Before/after UTF-16 segments around an overlay region, with measured widths. */
 export interface ExtractSegmentsResult {
@@ -1308,7 +1308,7 @@ export interface SliceResult {
  * Counts terminal cells, skipping ANSI escapes, and optionally enforces strict
  * width.
  */
-export declare function sliceWithWidth(line: string, startCol: number, length: number, strict: boolean | undefined | null, tabWidth: number): SliceResult
+export declare function sliceWithWidth(line: string, startCol: number, length: number, strict: boolean | undefined | null, tabWidth: number, hangulCompatJamoWidthOverride?: number | undefined | null): SliceResult
 
 export declare function summarizeCode(options: SummaryOptions): SummaryResult
 
@@ -1371,14 +1371,14 @@ export declare function supportsLanguage(lang: string): boolean
  *
  * Pads with spaces when requested.
  */
-export declare function truncateToWidth(text: string, maxWidth: number, ellipsisKind: Ellipsis | undefined | null, pad: boolean | undefined | null, tabWidth: number): string
+export declare function truncateToWidth(text: string, maxWidth: number, ellipsisKind: Ellipsis | undefined | null, pad: boolean | undefined | null, tabWidth: number, hangulCompatJamoWidthOverride?: number | undefined | null): string
 
 /**
  * Calculate visible width of text, excluding ANSI escape sequences.
  *
  * Tabs count as a fixed-width cell.
  */
-export declare function visibleWidth(text: string, tabWidth: number): number
+export declare function visibleWidth(text: string, tabWidth: number, hangulCompatJamoWidthOverride?: number | undefined | null): number
 
 /** Profiling results returned to JavaScript. */
 export interface WorkProfile {
@@ -1400,4 +1400,4 @@ export interface WorkProfile {
  *
  * Returns UTF-16 lines with active SGR codes carried across line boundaries.
  */
-export declare function wrapTextWithAnsi(text: string, width: number, tabWidth: number): Array<string>
+export declare function wrapTextWithAnsi(text: string, width: number, tabWidth: number, hangulCompatJamoWidthOverride?: number | undefined | null): Array<string>

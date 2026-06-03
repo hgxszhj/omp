@@ -30,10 +30,14 @@
  *   - The Rust-side `sliceWithWidth` jamo discrepancy. Tracked as a
  *     follow-up; will tighten this test once the Rust crate is rebuilt.
  */
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { CURSOR_MARKER } from "@oh-my-pi/pi-tui";
 import { Input } from "@oh-my-pi/pi-tui/components/input";
-import { visibleWidth } from "@oh-my-pi/pi-tui/utils";
+import {
+	resetHangulCompatibilityJamoWidthForTests,
+	setHangulCompatibilityJamoWidth,
+	visibleWidth,
+} from "@oh-my-pi/pi-tui/utils";
 
 /**
  * Drive `text` through `Input.handleInput()` one Unicode code point at a
@@ -63,6 +67,10 @@ const PROMPT_WIDTH = 2; // "> "
 // the width helper agree on 2, so the doubling regression cannot occur.
 const IS_DARWIN = process.platform === "darwin";
 
+afterEach(() => {
+	resetHangulCompatibilityJamoWidthForTests();
+});
+
 describe("Input cursor column does not grow at 2× per jamo", () => {
 	it("ASCII baseline: cursor lands exactly after the typed text", () => {
 		expect(cursorColAfterTyping("hello")).toBe(PROMPT_WIDTH + 5);
@@ -70,6 +78,14 @@ describe("Input cursor column does not grow at 2× per jamo", () => {
 
 	it("Hangul syllables: cursor lands exactly after typed text (2 cells each)", () => {
 		expect(cursorColAfterTyping("안녕")).toBe(PROMPT_WIDTH + 4);
+	});
+
+	it("runtime jamo profile controls marker column", () => {
+		setHangulCompatibilityJamoWidth(1);
+		expect(cursorColAfterTyping("ㅁ".repeat(8))).toBe(PROMPT_WIDTH + 8);
+
+		setHangulCompatibilityJamoWidth(2);
+		expect(cursorColAfterTyping("ㅁ".repeat(8))).toBe(PROMPT_WIDTH + 16);
 	});
 
 	it.skipIf(!IS_DARWIN)("single jamo: cursor column is at most `PROMPT_WIDTH + 1`", () => {

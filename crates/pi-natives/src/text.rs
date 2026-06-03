@@ -378,40 +378,68 @@ const fn ascii_cell_width_u16(u: u16, tab_width: usize) -> usize {
 	}
 }
 
-const MACOS_HANGUL_COMPAT_JAMO_WIDTH: usize = 1;
+const HANGUL_COMPAT_JAMO_NARROW_WIDTH: usize = 1;
 
 #[inline]
-const fn is_macos_hangul_compat_jamo(c: char) -> bool {
+const fn is_hangul_compat_jamo(c: char) -> bool {
 	let cp = c as u32;
-	cfg!(target_os = "macos") && cp >= 0x3131 && cp <= 0x318e
+	cp >= 0x3131 && cp <= 0x318e
 }
 
 #[inline]
-fn apply_macos_hangul_compat_jamo_delta(width: usize, c: char) -> usize {
-	if !is_macos_hangul_compat_jamo(c) {
-		return width;
-	}
-	let unicode_width = UnicodeWidthChar::width(c).unwrap_or(0);
-	if unicode_width > MACOS_HANGUL_COMPAT_JAMO_WIDTH {
-		width.saturating_sub(unicode_width - MACOS_HANGUL_COMPAT_JAMO_WIDTH)
+const fn default_hangul_compat_jamo_width() -> Option<usize> {
+	if cfg!(target_os = "macos") {
+		Some(HANGUL_COMPAT_JAMO_NARROW_WIDTH)
 	} else {
-		width.saturating_add(MACOS_HANGUL_COMPAT_JAMO_WIDTH - unicode_width)
+		None
+	}
+}
+/// Returns the cell width for a Hangul Compatibility Jamo character, adjusted
+/// by the runtime override. The `override_width` encoding is:
+/// - `None`             → platform default (macOS: 1, others: Unicode)
+/// - `Some(0)`          → force Unicode width (no correction)
+/// - `Some(1)`          → force narrow (1 cell)
+/// - `Some(2)`          → force wide (2 cells)
+/// - `Some(3..=255)`    → fallback to platform default (invalid)
+#[inline]
+fn hangul_compat_jamo_width(c: char, override_width: Option<u8>) -> Option<usize> {
+	if !is_hangul_compat_jamo(c) {
+		return None;
+	}
+	match override_width {
+		Some(1 | 2) => override_width.map(usize::from),
+		Some(0) => None,                         // Force Unicode width — no correction
+		_ => default_hangul_compat_jamo_width(), // None (platform) or invalid → default
 	}
 }
 
 #[inline]
-fn char_width_corrected(c: char) -> Option<usize> {
-	// Hangul Compatibility Jamo U+3131..=U+318E render as 1 cell on macOS
-	// terminals (Ghostty, Terminal.app, iTerm2), but follow UAX#11 at 2
-	// cells on WezTerm and most Linux terminals. Only force 1 on macOS.
-	if is_macos_hangul_compat_jamo(c) {
-		return Some(MACOS_HANGUL_COMPAT_JAMO_WIDTH);
+fn apply_hangul_compat_jamo_delta(width: usize, c: char, override_width: Option<u8>) -> usize {
+	let Some(target_width) = hangul_compat_jamo_width(c, override_width) else {
+		return width;
+	};
+	let unicode_width = UnicodeWidthChar::width(c).unwrap_or(0);
+	if unicode_width > target_width {
+		width.saturating_sub(unicode_width - target_width)
+	} else {
+		width.saturating_add(target_width - unicode_width)
+	}
+}
+
+#[inline]
+fn char_width_corrected(c: char, hangul_compat_jamo_width_override: Option<u8>) -> Option<usize> {
+	if let Some(width) = hangul_compat_jamo_width(c, hangul_compat_jamo_width_override) {
+		return Some(width);
 	}
 	UnicodeWidthChar::width(c)
 }
 
 #[inline]
-fn grapheme_width_str(g: &str, tab_width: usize) -> usize {
+fn grapheme_width_str(
+	g: &str,
+	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> usize {
 	if g == "\t" {
 		return tab_width;
 	}
@@ -420,18 +448,15 @@ fn grapheme_width_str(g: &str, tab_width: usize) -> usize {
 		return 0;
 	};
 	if it.next().is_none() {
-		return char_width_corrected(c0).unwrap_or(0);
+		return char_width_corrected(c0, hangul_compat_jamo_width_override).unwrap_or(0);
 	}
 	// Multi-char grapheme: keep UnicodeWidthStr as the source of truth for
 	// sequence-level width rules (VS16 emoji presentation, keycaps, ZWJ emoji,
-	// CRLF, script ligatures). A per-char sum is not equivalent. On macOS,
-	// apply only the same local Compatibility Jamo delta that
-	// char_width_corrected applies to standalone code points.
+	// CRLF, script ligatures). A per-char sum is not equivalent. Apply only
+	// the local Compatibility Jamo delta requested by the runtime profile.
 	let mut width = UnicodeWidthStr::width(g);
-	if cfg!(target_os = "macos") {
-		for c in g.chars() {
-			width = apply_macos_hangul_compat_jamo_delta(width, c);
-		}
+	for c in g.chars() {
+		width = apply_hangul_compat_jamo_delta(width, c, hangul_compat_jamo_width_override);
 	}
 	width
 }
@@ -444,7 +469,12 @@ thread_local! {
 ///
 /// Callback returns `true` to continue, `false` to stop early.
 #[inline]
-fn for_each_grapheme_u16_slow<F>(segment: &[u16], tab_width: usize, mut f: F) -> bool
+fn for_each_grapheme_u16_slow<F>(
+	segment: &[u16],
+	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
+	mut f: F,
+) -> bool
 where
 	F: FnMut(&[u16], usize) -> bool,
 {
@@ -462,7 +492,7 @@ where
 
 		let mut utf16_pos = 0usize;
 		for g in scratch.graphemes(true) {
-			let w = grapheme_width_str(g, tab_width);
+			let w = grapheme_width_str(g, tab_width, hangul_compat_jamo_width_override);
 
 			let g_u16_len: usize = g.chars().map(|c| c.len_utf16()).sum();
 			let u16_slice = &segment[utf16_pos..utf16_pos + g_u16_len];
@@ -478,7 +508,12 @@ where
 }
 
 /// Visible width, with early-exit if width exceeds `limit`.
-fn visible_width_u16_up_to(data: &[u16], limit: usize, tab_width: usize) -> (usize, bool) {
+fn visible_width_u16_up_to(
+	data: &[u16],
+	limit: usize,
+	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> (usize, bool) {
 	let mut width = 0usize;
 	let mut i = 0usize;
 	let len = data.len();
@@ -511,10 +546,15 @@ fn visible_width_u16_up_to(data: &[u16], limit: usize, tab_width: usize) -> (usi
 				}
 			}
 		} else {
-			let ok = for_each_grapheme_u16_slow(seg, tab_width, |_, w| {
-				width += w;
-				width <= limit
-			});
+			let ok = for_each_grapheme_u16_slow(
+				seg,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				|_, w| {
+					width += w;
+					width <= limit
+				},
+			);
 			if !ok {
 				return (width, true);
 			}
@@ -524,8 +564,12 @@ fn visible_width_u16_up_to(data: &[u16], limit: usize, tab_width: usize) -> (usi
 	(width, width > limit)
 }
 
-fn visible_width_u16(data: &[u16], tab_width: usize) -> usize {
-	visible_width_u16_up_to(data, usize::MAX, tab_width).0
+fn visible_width_u16(
+	data: &[u16],
+	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> usize {
+	visible_width_u16_up_to(data, usize::MAX, tab_width, hangul_compat_jamo_width_override).0
 }
 
 // ============================================================================
@@ -652,6 +696,7 @@ fn break_long_word(
 	word: &[u16],
 	width: usize,
 	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
 	state: &mut AnsiState,
 ) -> SmallVec<[Vec<u16>; 4]> {
 	let mut lines = SmallVec::<[Vec<u16>; 4]>::new();
@@ -697,17 +742,22 @@ fn break_long_word(
 				current_width += gw;
 			}
 		} else {
-			let _ = for_each_grapheme_u16_slow(seg, tab_width, |gu16, gw| {
-				if current_width + gw > width {
-					write_line_end_reset(state, &mut current_line);
-					lines.push(std::mem::take(&mut current_line));
-					write_active_codes(state, &mut current_line);
-					current_width = 0;
-				}
-				current_line.extend_from_slice(gu16);
-				current_width += gw;
-				true
-			});
+			let _ = for_each_grapheme_u16_slow(
+				seg,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				|gu16, gw| {
+					if current_width + gw > width {
+						write_line_end_reset(state, &mut current_line);
+						lines.push(std::mem::take(&mut current_line));
+						write_active_codes(state, &mut current_line);
+						current_width = 0;
+					}
+					current_line.extend_from_slice(gu16);
+					current_width += gw;
+					true
+				},
+			);
 		}
 	}
 
@@ -718,12 +768,17 @@ fn break_long_word(
 	lines
 }
 
-fn wrap_single_line(line: &[u16], width: usize, tab_width: usize) -> SmallVec<[Vec<u16>; 4]> {
+fn wrap_single_line(
+	line: &[u16],
+	width: usize,
+	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> SmallVec<[Vec<u16>; 4]> {
 	if line.is_empty() {
 		return smallvec![Vec::new()];
 	}
 
-	if visible_width_u16(line, tab_width) <= width {
+	if visible_width_u16(line, tab_width, hangul_compat_jamo_width_override) <= width {
 		return smallvec![line.to_vec()];
 	}
 
@@ -734,7 +789,7 @@ fn wrap_single_line(line: &[u16], width: usize, tab_width: usize) -> SmallVec<[V
 	let mut state = AnsiState::new();
 
 	for token in tokens {
-		let token_width = visible_width_u16(&token, tab_width);
+		let token_width = visible_width_u16(&token, tab_width, hangul_compat_jamo_width_override);
 		let is_whitespace = token_is_whitespace(&token);
 
 		if token_width > width && !is_whitespace {
@@ -745,11 +800,18 @@ fn wrap_single_line(line: &[u16], width: usize, tab_width: usize) -> SmallVec<[V
 				current_width = 0;
 			}
 
-			let mut broken = break_long_word(&token, width, tab_width, &mut state);
+			let mut broken = break_long_word(
+				&token,
+				width,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				&mut state,
+			);
 			if let Some(last) = broken.pop() {
 				wrapped.extend(broken);
 				current_line = last;
-				current_width = visible_width_u16(&current_line, tab_width);
+				current_width =
+					visible_width_u16(&current_line, tab_width, hangul_compat_jamo_width_override);
 			}
 			continue;
 		}
@@ -796,6 +858,7 @@ fn wrap_text_with_ansi_impl(
 	text: &[u16],
 	width: usize,
 	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> SmallVec<[Vec<u16>; 4]> {
 	if text.is_empty() {
 		return smallvec![Vec::new()];
@@ -814,7 +877,12 @@ fn wrap_text_with_ansi_impl(
 			}
 			line_with_prefix.extend_from_slice(line);
 
-			let wrapped = wrap_single_line(&line_with_prefix, width, tab_width);
+			let wrapped = wrap_single_line(
+				&line_with_prefix,
+				width,
+				tab_width,
+				hangul_compat_jamo_width_override,
+			);
 			result.extend(wrapped);
 			update_state_from_text(line, &mut state);
 			line_start = i + 1;
@@ -833,10 +901,20 @@ fn wrap_text_with_ansi_impl(
 ///
 /// Returns UTF-16 lines with active SGR codes carried across line boundaries.
 #[napi]
-pub fn wrap_text_with_ansi(text: JsString, width: u32, tab_width: u32) -> Result<Vec<Utf16String>> {
+pub fn wrap_text_with_ansi(
+	text: JsString,
+	width: u32,
+	tab_width: u32,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> Result<Vec<Utf16String>> {
 	let text_u16 = text.into_utf16()?;
 	let tab_width = clamp_tab_width_for_ops(tab_width);
-	let lines = wrap_text_with_ansi_impl(text_u16.as_slice(), width as usize, tab_width);
+	let lines = wrap_text_with_ansi_impl(
+		text_u16.as_slice(),
+		width as usize,
+		tab_width,
+		hangul_compat_jamo_width_override,
+	);
 	Ok(lines.into_iter().map(build_utf16_string).collect())
 }
 
@@ -854,6 +932,7 @@ pub fn truncate_to_width(
 	ellipsis_kind: Option<Ellipsis>,
 	pad: Option<bool>,
 	tab_width: u32,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> Result<Either<JsString<'_>, Utf16String>> {
 	let max_width = max_width as usize;
 	let ellipsis_kind = ellipsis_kind.unwrap_or(Ellipsis::Unicode);
@@ -867,7 +946,8 @@ pub fn truncate_to_width(
 	let text = text_u16.as_slice();
 
 	// Fast path: early-exit width check
-	let (text_w, exceeded) = visible_width_u16_up_to(text, max_width, tab_width);
+	let (text_w, exceeded) =
+		visible_width_u16_up_to(text, max_width, tab_width, hangul_compat_jamo_width_override);
 	if !exceeded {
 		if !pad {
 			// Return original JsString handle: zero output allocation.
@@ -902,14 +982,19 @@ pub fn truncate_to_width(
 	if target_w == 0 {
 		let mut out = Vec::with_capacity(ellipsis.len().min(max_width * 2));
 		let mut w = 0usize;
-		let _ = for_each_grapheme_u16_slow(ellipsis, tab_width, |gu16, gw| {
-			if w + gw > max_width {
-				return false;
-			}
-			out.extend_from_slice(gu16);
-			w += gw;
-			true
-		});
+		let _ = for_each_grapheme_u16_slow(
+			ellipsis,
+			tab_width,
+			hangul_compat_jamo_width_override,
+			|gu16, gw| {
+				if w + gw > max_width {
+					return false;
+				}
+				out.extend_from_slice(gu16);
+				w += gw;
+				true
+			},
+		);
 
 		if pad && w < max_width {
 			out.resize(out.len() + (max_width - w), b' ' as u16);
@@ -964,14 +1049,19 @@ pub fn truncate_to_width(
 				break;
 			}
 		} else {
-			let keep_going = for_each_grapheme_u16_slow(seg, tab_width, |gu16, gw| {
-				if w + gw > target_w {
-					return false;
-				}
-				out.extend_from_slice(gu16);
-				w += gw;
-				true
-			});
+			let keep_going = for_each_grapheme_u16_slow(
+				seg,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				|gu16, gw| {
+					if w + gw > target_w {
+						return false;
+					}
+					out.extend_from_slice(gu16);
+					w += gw;
+					true
+				},
+			);
 			if !keep_going {
 				break;
 			}
@@ -1004,6 +1094,7 @@ fn slice_with_width_impl(
 	length: usize,
 	strict: bool,
 	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> (Vec<u16>, usize) {
 	let end_col = start_col.saturating_add(length);
 
@@ -1067,28 +1158,33 @@ fn slice_with_width_impl(
 				current_col += gw;
 			}
 		} else {
-			let _ = for_each_grapheme_u16_slow(seg, tab_width, |gu16, gw| {
-				if current_col >= end_col {
-					return false;
-				}
-
-				let in_range = current_col >= start_col;
-				let fits = !strict || current_col + gw <= end_col;
-
-				if in_range && fits {
-					if !pending_ansi.is_empty() {
-						for &(p, l) in &pending_ansi {
-							out.extend_from_slice(&line[p..p + l]);
-						}
-						pending_ansi.clear();
+			let _ = for_each_grapheme_u16_slow(
+				seg,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				|gu16, gw| {
+					if current_col >= end_col {
+						return false;
 					}
-					out.extend_from_slice(gu16);
-					out_w += gw;
-				}
 
-				current_col += gw;
-				current_col < end_col
-			});
+					let in_range = current_col >= start_col;
+					let fits = !strict || current_col + gw <= end_col;
+
+					if in_range && fits {
+						if !pending_ansi.is_empty() {
+							for &(p, l) in &pending_ansi {
+								out.extend_from_slice(&line[p..p + l]);
+							}
+							pending_ansi.clear();
+						}
+						out.extend_from_slice(gu16);
+						out_w += gw;
+					}
+
+					current_col += gw;
+					current_col < end_col
+				},
+			);
 		}
 	}
 
@@ -1118,6 +1214,7 @@ pub fn slice_with_width(
 	length: u32,
 	strict: Option<bool>,
 	tab_width: u32,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> Result<SliceResult> {
 	let line_u16 = line.into_utf16()?;
 	let line = line_u16.as_slice();
@@ -1128,8 +1225,14 @@ pub fn slice_with_width(
 	}
 
 	let tab_width = clamp_tab_width_for_ops(tab_width);
-	let (out, w) =
-		slice_with_width_impl(line, start_col as usize, length as usize, strict, tab_width);
+	let (out, w) = slice_with_width_impl(
+		line,
+		start_col as usize,
+		length as usize,
+		strict,
+		tab_width,
+		hangul_compat_jamo_width_override,
+	);
 
 	Ok(SliceResult { text: build_utf16_string(out), width: crate::utils::clamp_u32(w as u64) })
 }
@@ -1145,6 +1248,7 @@ fn extract_segments_impl(
 	after_len: usize,
 	strict_after: bool,
 	tab_width: usize,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> (Vec<u16>, usize, Vec<u16>, usize) {
 	let after_end = after_start.saturating_add(after_len);
 
@@ -1237,35 +1341,40 @@ fn extract_segments_impl(
 				current_col += gw;
 			}
 		} else {
-			let _ = for_each_grapheme_u16_slow(seg, tab_width, |gu16, gw| {
-				if current_col >= done_col {
-					return false;
-				}
-
-				if current_col < before_end {
-					if !pending_before_ansi.is_empty() {
-						for &(p, l) in &pending_before_ansi {
-							before.extend_from_slice(&line[p..p + l]);
-						}
-						pending_before_ansi.clear();
+			let _ = for_each_grapheme_u16_slow(
+				seg,
+				tab_width,
+				hangul_compat_jamo_width_override,
+				|gu16, gw| {
+					if current_col >= done_col {
+						return false;
 					}
-					before.extend_from_slice(gu16);
-					before_w += gw;
-				} else if current_col >= after_start && current_col < after_end {
-					let fits = !strict_after || current_col + gw <= after_end;
-					if fits {
-						if !after_started {
-							state.write_restore_u16(&mut after);
-							after_started = true;
-						}
-						after.extend_from_slice(gu16);
-						after_w += gw;
-					}
-				}
 
-				current_col += gw;
-				true
-			});
+					if current_col < before_end {
+						if !pending_before_ansi.is_empty() {
+							for &(p, l) in &pending_before_ansi {
+								before.extend_from_slice(&line[p..p + l]);
+							}
+							pending_before_ansi.clear();
+						}
+						before.extend_from_slice(gu16);
+						before_w += gw;
+					} else if current_col >= after_start && current_col < after_end {
+						let fits = !strict_after || current_col + gw <= after_end;
+						if fits {
+							if !after_started {
+								state.write_restore_u16(&mut after);
+								after_started = true;
+							}
+							after.extend_from_slice(gu16);
+							after_w += gw;
+						}
+					}
+
+					current_col += gw;
+					true
+				},
+			);
 		}
 	}
 
@@ -1284,6 +1393,7 @@ pub fn extract_segments(
 	after_len: u32,
 	strict_after: bool,
 	tab_width: u32,
+	hangul_compat_jamo_width_override: Option<u8>,
 ) -> Result<ExtractSegmentsResult> {
 	let line_u16 = line.into_utf16()?;
 	let line = line_u16.as_slice();
@@ -1296,6 +1406,7 @@ pub fn extract_segments(
 		after_len as usize,
 		strict_after,
 		tab_width,
+		hangul_compat_jamo_width_override,
 	);
 
 	Ok(ExtractSegmentsResult {
@@ -1314,10 +1425,18 @@ pub fn extract_segments(
 ///
 /// Tabs count as a fixed-width cell.
 #[napi]
-pub fn visible_width(text: JsString, tab_width: u32) -> Result<u32> {
+pub fn visible_width(
+	text: JsString,
+	tab_width: u32,
+	hangul_compat_jamo_width_override: Option<u8>,
+) -> Result<u32> {
 	let text_u16 = text.into_utf16()?;
 	let tab_width = clamp_tab_width_for_ops(tab_width);
-	Ok(crate::utils::clamp_u32(visible_width_u16(text_u16.as_slice(), tab_width) as u64))
+	Ok(crate::utils::clamp_u32(visible_width_u16(
+		text_u16.as_slice(),
+		tab_width,
+		hangul_compat_jamo_width_override,
+	) as u64))
 }
 
 #[cfg(test)]
@@ -1330,10 +1449,16 @@ mod tests {
 
 	#[test]
 	fn test_visible_width() {
-		assert_eq!(visible_width_u16(&to_u16("hello"), DEFAULT_TAB_WIDTH), 5);
-		assert_eq!(visible_width_u16(&to_u16("\x1b[31mhello\x1b[0m"), DEFAULT_TAB_WIDTH), 5);
-		assert_eq!(visible_width_u16(&to_u16("\x1b[38;5;196mred\x1b[0m"), DEFAULT_TAB_WIDTH), 3);
-		assert_eq!(visible_width_u16(&to_u16("a\tb"), DEFAULT_TAB_WIDTH), 1 + DEFAULT_TAB_WIDTH + 1);
+		assert_eq!(visible_width_u16(&to_u16("hello"), DEFAULT_TAB_WIDTH, None), 5);
+		assert_eq!(visible_width_u16(&to_u16("\x1b[31mhello\x1b[0m"), DEFAULT_TAB_WIDTH, None), 5);
+		assert_eq!(
+			visible_width_u16(&to_u16("\x1b[38;5;196mred\x1b[0m"), DEFAULT_TAB_WIDTH, None),
+			3
+		);
+		assert_eq!(
+			visible_width_u16(&to_u16("a\tb"), DEFAULT_TAB_WIDTH, None),
+			1 + DEFAULT_TAB_WIDTH + 1
+		);
 	}
 
 	#[test]
@@ -1342,23 +1467,29 @@ mod tests {
 		// symbol to emoji presentation, which renders as 2 cells. A naive
 		// per-char sum would count U+26A0 (1) + U+FE0F (0) = 1 and shift table
 		// borders one column. Guards the regression where ⚠️ measured as 1.
-		assert_eq!(visible_width_u16(&to_u16("\u{26A0}\u{FE0F}"), DEFAULT_TAB_WIDTH), 2); // ⚠️
-		assert_eq!(visible_width_u16(&to_u16("\u{2139}\u{FE0F}"), DEFAULT_TAB_WIDTH), 2); // ℹ️
-		assert_eq!(visible_width_u16(&to_u16("\u{2764}\u{FE0F}"), DEFAULT_TAB_WIDTH), 2); // ❤️
-		assert_eq!(visible_width_u16(&to_u16("0\u{FE0F}\u{20E3}"), DEFAULT_TAB_WIDTH), 2); // 0️⃣ keycap
+		assert_eq!(visible_width_u16(&to_u16("\u{26A0}\u{FE0F}"), DEFAULT_TAB_WIDTH, None), 2); // ⚠️
+		assert_eq!(visible_width_u16(&to_u16("\u{2139}\u{FE0F}"), DEFAULT_TAB_WIDTH, None), 2); // ℹ️
+		assert_eq!(visible_width_u16(&to_u16("\u{2764}\u{FE0F}"), DEFAULT_TAB_WIDTH, None), 2); // ❤️
+		assert_eq!(visible_width_u16(&to_u16("0\u{FE0F}\u{20E3}"), DEFAULT_TAB_WIDTH, None), 2); // 0️⃣ keycap
 		// Bare symbol without VS16 keeps text-presentation width (1 cell).
-		assert_eq!(visible_width_u16(&to_u16("\u{26A0}"), DEFAULT_TAB_WIDTH), 1);
+		assert_eq!(visible_width_u16(&to_u16("\u{26A0}"), DEFAULT_TAB_WIDTH, None), 1);
 		// Intrinsically wide emoji are unaffected.
-		assert_eq!(visible_width_u16(&to_u16("\u{2705}"), DEFAULT_TAB_WIDTH), 2); // ✅
-		assert_eq!(visible_width_u16(&to_u16("\u{274C}"), DEFAULT_TAB_WIDTH), 2); // ❌
+		assert_eq!(visible_width_u16(&to_u16("\u{2705}"), DEFAULT_TAB_WIDTH, None), 2); // ✅
+		assert_eq!(visible_width_u16(&to_u16("\u{274C}"), DEFAULT_TAB_WIDTH, None), 2); // ❌
 	}
 
 	#[test]
 	fn test_visible_width_jamo_correction_inside_combining_cluster() {
 		let jamo_cells = if cfg!(target_os = "macos") { 1 } else { 2 };
 		let filler_cells = if cfg!(target_os = "macos") { 1 } else { 0 };
-		assert_eq!(visible_width_u16(&to_u16("\u{3141}\u{0301}"), DEFAULT_TAB_WIDTH), jamo_cells);
-		assert_eq!(visible_width_u16(&to_u16("\u{3164}\u{0301}"), DEFAULT_TAB_WIDTH), filler_cells);
+		assert_eq!(
+			visible_width_u16(&to_u16("\u{3141}\u{0301}"), DEFAULT_TAB_WIDTH, None),
+			jamo_cells
+		);
+		assert_eq!(
+			visible_width_u16(&to_u16("\u{3164}\u{0301}"), DEFAULT_TAB_WIDTH, None),
+			filler_cells
+		);
 	}
 
 	#[test]
@@ -1371,7 +1502,7 @@ mod tests {
 	#[test]
 	fn test_slice_basic() {
 		let data = to_u16("hello world");
-		let (out, width) = slice_with_width_impl(&data, 0, 5, false, DEFAULT_TAB_WIDTH);
+		let (out, width) = slice_with_width_impl(&data, 0, 5, false, DEFAULT_TAB_WIDTH, None);
 		assert_eq!(String::from_utf16_lossy(&out), "hello");
 		assert_eq!(width, 5);
 	}
@@ -1379,7 +1510,7 @@ mod tests {
 	#[test]
 	fn test_slice_with_ansi() {
 		let data = to_u16("\x1b[31mhello\x1b[0m world");
-		let (out, width) = slice_with_width_impl(&data, 0, 5, false, DEFAULT_TAB_WIDTH);
+		let (out, width) = slice_with_width_impl(&data, 0, 5, false, DEFAULT_TAB_WIDTH, None);
 		assert_eq!(String::from_utf16_lossy(&out), "\x1b[31mhello\x1b[0m");
 		assert_eq!(width, 5);
 	}
@@ -1400,7 +1531,7 @@ mod tests {
 	#[test]
 	fn test_early_exit() {
 		let data = to_u16(&"a]b".repeat(1000));
-		let (w, exceeded) = visible_width_u16_up_to(&data, 10, DEFAULT_TAB_WIDTH);
+		let (w, exceeded) = visible_width_u16_up_to(&data, 10, DEFAULT_TAB_WIDTH, None);
 		assert!(exceeded);
 		assert!(w > 10);
 	}
@@ -1408,7 +1539,7 @@ mod tests {
 	#[test]
 	fn test_wrap_text_with_ansi_preserves_color() {
 		let data = to_u16("\x1b[38;2;156;163;176mhello world\x1b[0m");
-		let lines = wrap_text_with_ansi_impl(&data, 5, DEFAULT_TAB_WIDTH);
+		let lines = wrap_text_with_ansi_impl(&data, 5, DEFAULT_TAB_WIDTH, None);
 		assert_eq!(lines.len(), 2);
 		let first = String::from_utf16_lossy(&lines[0]);
 		let second = String::from_utf16_lossy(&lines[1]);
@@ -1421,7 +1552,7 @@ mod tests {
 	fn test_wrap_text_with_ansi_resets_strike_without_resetting_colors() {
 		let data =
 			to_u16("\x1b[38;5;196m\x1b[48;5;236m\x1b[9mstrikethrough content wraps\x1b[29m\x1b[0m");
-		let lines = wrap_text_with_ansi_impl(&data, 12, DEFAULT_TAB_WIDTH);
+		let lines = wrap_text_with_ansi_impl(&data, 12, DEFAULT_TAB_WIDTH, None);
 		assert!(lines.len() > 1);
 
 		for line in &lines[..lines.len() - 1] {
@@ -1437,5 +1568,30 @@ mod tests {
 			assert!(line_text.contains("38;5;196"));
 			assert!(line_text.contains("48;5;236"));
 		}
+	}
+
+	#[test]
+	fn test_hangul_compat_jamo_width_override() {
+		// ㅁ (U+3141) — Unicode width is 2.
+		let jamo = "\u{3141}";
+		// ㅁㄴㅇㅂ (U+3141 U+3134 U+3147 U+3142)
+		let jamo_seq = "\u{3141}\u{3134}\u{3147}\u{3142}";
+
+		// Force narrow (1 cell each) — total 4 cells for 4 jamo
+		assert_eq!(visible_width_u16(&to_u16(jamo_seq), DEFAULT_TAB_WIDTH, Some(1)), 4);
+		assert_eq!(visible_width_u16(&to_u16(jamo), DEFAULT_TAB_WIDTH, Some(1)), 1);
+
+		// Force wide (2 cells each) — total 8 cells for 4 jamo
+		assert_eq!(visible_width_u16(&to_u16(jamo_seq), DEFAULT_TAB_WIDTH, Some(2)), 8);
+		assert_eq!(visible_width_u16(&to_u16(jamo), DEFAULT_TAB_WIDTH, Some(2)), 2);
+
+		// Force Unicode (Some(0)) — no correction, returns Unicode width (2 each)
+		assert_eq!(visible_width_u16(&to_u16(jamo), DEFAULT_TAB_WIDTH, Some(0)), 2);
+
+		// Slice respects override: narrow override, slice to 2 cells = first 2 jamo
+		let (out, width) =
+			slice_with_width_impl(&to_u16(jamo_seq), 0, 2, false, DEFAULT_TAB_WIDTH, Some(1));
+		assert_eq!(String::from_utf16_lossy(&out), "\u{3141}\u{3134}");
+		assert_eq!(width, 2);
 	}
 }

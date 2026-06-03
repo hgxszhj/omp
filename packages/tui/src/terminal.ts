@@ -3,10 +3,54 @@ import * as fs from "node:fs";
 import { $env, logger } from "@oh-my-pi/pi-utils";
 import { setKittyProtocolActive } from "./keys";
 import { StdinBuffer } from "./stdin-buffer";
+import { setHangulCompatibilityJamoWidth } from "./utils";
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 const TERMINAL_PROGRESS_ACTIVE_SEQUENCE = "\x1b]9;4;3\x07";
 const TERMINAL_PROGRESS_CLEAR_SEQUENCE = "\x1b]9;4;0;\x07";
+const HANGUL_COMPAT_JAMO_WIDTH_PROBE_CHAR = "ㅁ";
+const HANGUL_COMPAT_JAMO_WIDTH_PROBE_TIMEOUT_MS = 250;
+
+export interface TerminalCursorPosition {
+	row: number;
+	col: number;
+}
+
+export function parseTerminalCursorPositionResponse(sequence: string): TerminalCursorPosition | null {
+	const match = sequence.match(/^\x1b\[(\d+);(\d+)R$/);
+	if (!match) return null;
+	const row = Number.parseInt(match[1]!, 10);
+	const col = Number.parseInt(match[2]!, 10);
+	if (!Number.isFinite(row) || !Number.isFinite(col) || row <= 0 || col <= 0) return null;
+	return { row, col };
+}
+
+export function shouldProbeHangulCompatibilityJamoWidth(
+	env: NodeJS.ProcessEnv = Bun.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	if (platform === "darwin") return true;
+	if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return true;
+	if (env.GHOSTTY_RESOURCES_DIR || env.ITERM_SESSION_ID || env.TERM_SESSION_ID) return true;
+
+	switch (env.TERM_PROGRAM?.toLowerCase()) {
+		case "apple_terminal":
+		case "ghostty":
+		case "iterm.app":
+			return true;
+		default:
+			return false;
+	}
+}
+
+export function resolveHangulCompatibilityJamoWidthFromProbe(
+	before: TerminalCursorPosition,
+	after: TerminalCursorPosition,
+): 1 | 2 | null {
+	if (before.row !== after.row) return null;
+	const delta = after.col - before.col;
+	return delta === 1 || delta === 2 ? delta : null;
+}
 
 /**
  * Minimal terminal interface for TUI
@@ -132,6 +176,8 @@ export interface Terminal {
 	onAppearanceChange(callback: (appearance: TerminalAppearance) => void): void;
 	/** The last detected terminal appearance, or undefined if not yet known. */
 	get appearance(): TerminalAppearance | undefined;
+	/** Register a callback for when the probed Hangul Compatibility Jamo width differs from the platform default. */
+	set onHangulCompatibilityJamoWidthChanged(handler: (() => void) | undefined);
 }
 
 function isWindowsSubsystemForLinux(): boolean {
@@ -159,6 +205,9 @@ export class ProcessTerminal implements Terminal {
 	#osc11QueryQueued = false;
 	#osc11ResponseBuffer = "";
 	#privateCsiResponseBuffer = "";
+	#publicCsiResponseBuffer = "";
+	#hangulCompatibilityJamoWidthProbe?: { before?: TerminalCursorPosition; timeout?: Timer };
+	#onHangulCompatibilityJamoWidthChanged?: () => void;
 	#da1SentinelOwners: ("keyboard" | "osc11")[] = [];
 	#osc11PollTimer?: Timer;
 	#mode2031DebounceTimer?: Timer;
@@ -213,6 +262,9 @@ export class ProcessTerminal implements Terminal {
 		// The query handler intercepts input temporarily, then installs the user's handler
 		// See: https://sw.kovidgoyal.net/kitty/keyboard-protocol/
 		this.#queryAndEnableKittyProtocol();
+		if (shouldProbeHangulCompatibilityJamoWidth()) {
+			this.#queryHangulCompatibilityJamoWidth();
+		}
 
 		// Query terminal background color via OSC 11 for dark/light detection.
 		// Uses DA1 (Primary Device Attributes) as a sentinel: terminals process
@@ -315,6 +367,10 @@ export class ProcessTerminal implements Terminal {
 		// stdin reads). Used to reassemble DA1, kitty, and Mode 2031 replies.
 		const privateCsiPartialPattern = /^\x1b\[\?[\d;]*$/;
 
+		// Public CSI partial: \x1b[<digits/semicolons>... — same split-response
+		// defense, scoped to cursor-position reports from the jamo width probe.
+		const publicCsiPartialPattern = /^\x1b\[[\d;]*$/;
+
 		// Forward individual sequences to the input handler
 		this.#stdinBuffer.on("data", (sequence: string) => {
 			// Reassemble split private CSI responses (DA1, kitty keyboard, Mode 2031).
@@ -353,6 +409,40 @@ export class ProcessTerminal implements Terminal {
 						return;
 					}
 				}
+			}
+
+			if (
+				this.#publicCsiResponseBuffer ||
+				(publicCsiPartialPattern.test(sequence) && this.#hangulCompatibilityJamoWidthProbe)
+			) {
+				if (this.#publicCsiResponseBuffer && sequence.startsWith("\x1b")) {
+					this.#publicCsiResponseBuffer = "";
+				} else {
+					this.#publicCsiResponseBuffer += sequence;
+					if (this.#publicCsiResponseBuffer.length > 64) {
+						this.#publicCsiResponseBuffer = "";
+						return;
+					}
+					const lastChar = this.#publicCsiResponseBuffer.at(-1)!;
+					const lastCode = lastChar.charCodeAt(0);
+					if (lastCode >= 0x40 && lastCode <= 0x7e) {
+						sequence = this.#publicCsiResponseBuffer;
+						this.#publicCsiResponseBuffer = "";
+					} else if (!publicCsiPartialPattern.test(this.#publicCsiResponseBuffer)) {
+						this.#publicCsiResponseBuffer = "";
+						return;
+					} else {
+						return;
+					}
+				}
+			}
+
+			const cursorPosition = parseTerminalCursorPositionResponse(sequence);
+			// Swallow any CPR response unconditionally — the TUI never emits DSR 6
+			// queries outside this probe, so any CPR is ours, even if the probe timed out.
+			if (cursorPosition) {
+				this.#handleHangulCompatibilityJamoWidthProbeResponse(cursorPosition);
+				return;
 			}
 
 			// DA1 response: swallow our sentinel reply regardless of whether OSC 11
@@ -563,6 +653,47 @@ export class ProcessTerminal implements Terminal {
 		}, 150);
 	}
 
+	#queryHangulCompatibilityJamoWidth(): void {
+		if (this.#hangulCompatibilityJamoWidthProbe) return;
+		const probe: { before?: TerminalCursorPosition; timeout?: Timer } = {};
+		probe.timeout = setTimeout(() => {
+			this.#hangulCompatibilityJamoWidthProbe = undefined;
+			this.#publicCsiResponseBuffer = "";
+		}, HANGUL_COMPAT_JAMO_WIDTH_PROBE_TIMEOUT_MS);
+		probe.timeout.unref?.();
+		this.#hangulCompatibilityJamoWidthProbe = probe;
+		// Wrap in DEC 2026 synchronized output to prevent ㅁ flashing on terminals
+		// that don't atomically batch a single write() (slow tmux/SSH paths).
+		// Reset DECSTBM to full screen first so \x1b[9999;1H lands on the real
+		// last row regardless of any active scrolling region.
+		// Note: \x1b[?25l (hide cursor) is not restored by \x1b8 (DECRC doesn't
+		// save DECTCEM) — the first TUI render frame re-asserts cursor visibility.
+		this.#safeWrite(
+			`\x1b[?2026h\x1b[r\x1b7\x1b[?25l\x1b[9999;1H\x1b[2K\x1b[6n${HANGUL_COMPAT_JAMO_WIDTH_PROBE_CHAR}\x1b[6n\r\x1b[2K\x1b8\x1b[?2026l`,
+		);
+	}
+
+	#handleHangulCompatibilityJamoWidthProbeResponse(position: TerminalCursorPosition): boolean {
+		const probe = this.#hangulCompatibilityJamoWidthProbe;
+		if (!probe) return false;
+		if (!probe.before) {
+			probe.before = position;
+			return true;
+		}
+		const width = resolveHangulCompatibilityJamoWidthFromProbe(probe.before, position);
+		if (width !== null && setHangulCompatibilityJamoWidth(width)) {
+			this.#onHangulCompatibilityJamoWidthChanged?.();
+		}
+		if (probe.timeout) clearTimeout(probe.timeout);
+		this.#hangulCompatibilityJamoWidthProbe = undefined;
+		this.#publicCsiResponseBuffer = "";
+		return true;
+	}
+
+	set onHangulCompatibilityJamoWidthChanged(handler: (() => void) | undefined) {
+		this.#onHangulCompatibilityJamoWidthChanged = handler;
+	}
+
 	async drainInput(maxMs = 1000, idleMs = 50): Promise<void> {
 		if (this.#kittyProtocolActive) {
 			// Disable Kitty keyboard protocol first so any late key releases
@@ -630,6 +761,11 @@ export class ProcessTerminal implements Terminal {
 		this.#osc11QueryQueued = false;
 		this.#osc11ResponseBuffer = "";
 		this.#privateCsiResponseBuffer = "";
+		this.#publicCsiResponseBuffer = "";
+		if (this.#hangulCompatibilityJamoWidthProbe?.timeout) {
+			clearTimeout(this.#hangulCompatibilityJamoWidthProbe.timeout);
+		}
+		this.#hangulCompatibilityJamoWidthProbe = undefined;
 		this.#da1SentinelOwners.length = 0;
 
 		// Disable Kitty keyboard protocol if not already done by drainInput()

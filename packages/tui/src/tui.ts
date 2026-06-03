@@ -155,6 +155,14 @@ export function isFocusable(component: Component | null): component is Component
 	return component !== null && "focused" in component;
 }
 
+interface TerminalCursorControllable {
+	setUseTerminalCursor(useTerminalCursor: boolean): void;
+}
+
+function hasTerminalCursorControl(component: Component | null): component is Component & TerminalCursorControllable {
+	return component !== null && "setUseTerminalCursor" in component;
+}
+
 /**
  * Cursor position marker - APC (Application Program Command) sequence.
  * This is a zero-width escape sequence that terminals ignore.
@@ -440,6 +448,9 @@ export class TUI extends Container {
 	setShowHardwareCursor(enabled: boolean): void {
 		if (this.#showHardwareCursor === enabled) return;
 		this.#showHardwareCursor = enabled;
+		if (hasTerminalCursorControl(this.#focusedComponent)) {
+			this.#focusedComponent.setUseTerminalCursor(enabled);
+		}
 		if (!enabled) {
 			this.terminal.hideCursor();
 		}
@@ -499,9 +510,14 @@ export class TUI extends Container {
 
 		this.#focusedComponent = component;
 
-		// Set focused flag on new component
+		// Set focused flag on new component; auto-syncs hardware-cursor policy
+		// so explicit callers (interactive-mode voice STT save/restore, etc.)
+		// remain idempotent but are not dropped in future cleanups.
 		if (isFocusable(component)) {
 			component.focused = true;
+			if (hasTerminalCursorControl(component)) {
+				component.setUseTerminalCursor(this.#showHardwareCursor);
+			}
 		}
 	}
 
@@ -613,6 +629,7 @@ export class TUI extends Container {
 				this.requestRender();
 			},
 		);
+		this.terminal.onHangulCompatibilityJamoWidthChanged = () => this.requestRender();
 		this.terminal.hideCursor();
 		this.#querySixelSupport();
 		this.#queryCellSize();

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- All native width/slice/truncate/wrap functions (`visible_width_u16`, `slice_with_width_impl`, `truncate_to_width_u16`, `wrap_text_with_ansi_impl`, `extract_segments_impl`) now accept `hangul_compat_jamo_width_override: Option<u8>` to override the Hangul Compatibility Jamo display width at runtime instead of relying solely on the compile-time `cfg!(target_os = "macos")` heuristic. `None` preserves the platform default, `Some(0)` forces Unicode width, `Some(1)` forces narrow (1 cell), `Some(2)` forces wide (2 cells).
+
 ## [15.7.0] - 2026-05-31
 
 ### Added

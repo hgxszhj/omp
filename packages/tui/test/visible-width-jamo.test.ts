@@ -16,12 +16,23 @@
  * by Bun, so it does not appear in the correction and the test below is a
  * regression sanity check.
  */
-import { describe, expect, it } from "bun:test";
-import { Ellipsis, sliceWithWidth, truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui/utils";
+import { afterEach, describe, expect, it } from "bun:test";
+import {
+	Ellipsis,
+	resetHangulCompatibilityJamoWidthForTests,
+	setHangulCompatibilityJamoWidth,
+	sliceWithWidth,
+	truncateToWidth,
+	visibleWidth,
+} from "@oh-my-pi/pi-tui/utils";
 
 // The macOS-only correction (see PR #1410) keeps jamo at 1 cell on darwin;
 // every other platform follows UAX#11 and reports 2 cells per jamo.
 const JAMO_CELLS = process.platform === "darwin" ? 1 : 2;
+
+afterEach(() => {
+	resetHangulCompatibilityJamoWidthForTests();
+});
 
 describe("visibleWidth — Hangul Compatibility Jamo correction", () => {
 	it("single compatibility jamo is 1 cell on darwin, 2 elsewhere", () => {
@@ -112,6 +123,30 @@ describe("visibleWidth — Hangul Compatibility Jamo correction", () => {
 	});
 });
 
+describe("visibleWidth — runtime Hangul Compatibility Jamo profile", () => {
+	it("can force jamo narrow or wide independent of OS default", () => {
+		setHangulCompatibilityJamoWidth(1);
+		expect(visibleWidth("ㅁㄴㅇㅂ")).toBe(4);
+
+		setHangulCompatibilityJamoWidth(2);
+		expect(visibleWidth("ㅁㄴㅇㅂ")).toBe(8);
+	});
+
+	it("can opt back into Unicode width for compatibility jamo", () => {
+		setHangulCompatibilityJamoWidth("unicode");
+		expect(visibleWidth("ㅁ")).toBe(2);
+		expect(visibleWidth("\u3164")).toBe(0);
+	});
+
+	it("does not apply the jamo profile to composed Hangul syllables", () => {
+		setHangulCompatibilityJamoWidth(1);
+		expect(visibleWidth("안녕")).toBe(4);
+
+		setHangulCompatibilityJamoWidth(2);
+		expect(visibleWidth("안녕")).toBe(4);
+	});
+});
+
 describe("native text helpers — Hangul Compatibility Jamo correction", () => {
 	// These exercise the Rust-side `char_width_corrected` wrapper in
 	// crates/pi-natives/src/text.rs. They will fail until the native
@@ -133,6 +168,13 @@ describe("native text helpers — Hangul Compatibility Jamo correction", () => {
 		// Strip any trailing pad to count jamo content.
 		const jamo = result.replaceAll(/[^\u3131-\u318E]/g, "");
 		expect(jamo.length).toBe(8);
+	});
+
+	it("sliceWithWidth and truncateToWidth follow runtime jamo width profile", () => {
+		setHangulCompatibilityJamoWidth(2);
+		const input = "ㅁ".repeat(8);
+		expect(sliceWithWidth(input, 0, 16, true)).toEqual({ text: input, width: 16 });
+		expect(truncateToWidth("ㅁ".repeat(20), 16, Ellipsis.Omit)).toBe(input);
 	});
 
 	it("native and TS visibleWidth agree on a jamo run", () => {

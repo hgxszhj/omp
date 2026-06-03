@@ -14,8 +14,39 @@ export { Ellipsis } from "@oh-my-pi/pi-natives";
 
 export { getDefaultTabWidth, getIndentation } from "@oh-my-pi/pi-utils";
 
+export type HangulCompatibilityJamoWidth = "platform" | "unicode" | 1 | 2;
+
+let hangulCompatibilityJamoWidth: HangulCompatibilityJamoWidth = "platform";
+
+export function getHangulCompatibilityJamoWidth(): HangulCompatibilityJamoWidth {
+	return hangulCompatibilityJamoWidth;
+}
+
+export function setHangulCompatibilityJamoWidth(width: HangulCompatibilityJamoWidth): boolean {
+	const changed = hangulCompatibilityJamoWidth !== width;
+	hangulCompatibilityJamoWidth = width;
+	return changed;
+}
+
+export function resetHangulCompatibilityJamoWidthForTests(): void {
+	hangulCompatibilityJamoWidth = "platform";
+}
+
+function nativeHangulCompatibilityJamoWidth(): number | null {
+	if (hangulCompatibilityJamoWidth === "unicode") return 0;
+	if (typeof hangulCompatibilityJamoWidth === "number") return hangulCompatibilityJamoWidth;
+	return null;
+}
+
 export function sliceWithWidth(line: string, startCol: number, length: number, strict?: boolean | null): SliceResult {
-	return nativeSliceWithWidth(line, startCol, length, strict ?? null, getDefaultTabWidth());
+	return nativeSliceWithWidth(
+		line,
+		startCol,
+		length,
+		strict ?? null,
+		getDefaultTabWidth(),
+		nativeHangulCompatibilityJamoWidth(),
+	);
 }
 
 export function truncateToWidth(
@@ -39,11 +70,12 @@ export function truncateToWidth(
 		resolvedEllipsis ?? Ellipsis.Unicode,
 		pad ?? false,
 		getDefaultTabWidth(),
+		nativeHangulCompatibilityJamoWidth(),
 	);
 }
 
 export function wrapTextWithAnsi(text: string, width: number): string[] {
-	return nativeWrapTextWithAnsi(text, width, getDefaultTabWidth());
+	return nativeWrapTextWithAnsi(text, width, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
 }
 
 export function extractSegments(
@@ -53,7 +85,15 @@ export function extractSegments(
 	afterLen: number,
 	strictAfter: boolean,
 ): ExtractSegmentsResult {
-	return nativeExtractSegments(line, beforeEnd, afterStart, afterLen, strictAfter, getDefaultTabWidth());
+	return nativeExtractSegments(
+		line,
+		beforeEnd,
+		afterStart,
+		afterLen,
+		strictAfter,
+		getDefaultTabWidth(),
+		nativeHangulCompatibilityJamoWidth(),
+	);
 }
 
 // Pre-allocated space buffer for padding
@@ -96,7 +136,9 @@ const ANSI_ESCAPE_REGEX =
 function pictographicSpanWidth(span: string): number {
 	let width = 0;
 	for (const { segment } of segmenter.segment(span)) {
-		width += EXTENDED_PICTOGRAPHIC_REGEX.test(segment) ? 2 : nativeVisibleWidth(segment, getDefaultTabWidth());
+		width += EXTENDED_PICTOGRAPHIC_REGEX.test(segment)
+			? 2
+			: nativeVisibleWidth(segment, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
 	}
 	return width;
 }
@@ -142,7 +184,9 @@ export function visibleWidthRaw(str: string): number {
 	for (let i = 0; i < str.length; i++) {
 		const code = str.charCodeAt(i);
 		if (code < 0x20 || code > 0x7e) {
-			return str.includes("\u200d") ? visibleWidthByGrapheme(str) : nativeVisibleWidth(str, getDefaultTabWidth());
+			return str.includes("\u200d")
+				? visibleWidthByGrapheme(str)
+				: nativeVisibleWidth(str, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
 		}
 	}
 	return str.length;
