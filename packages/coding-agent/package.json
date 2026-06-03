@@ -66,6 +66,7 @@
 		"lru-cache": "catalog:",
 		"markit-ai": "catalog:",
 		"puppeteer-core": "catalog:",
+		"shell-quote": "catalog:",
 		"turndown": "catalog:",
 		"turndown-plugin-gfm": "catalog:",
 		"zod": "catalog:"
@@ -74,7 +75,8 @@
 		"@huggingface/transformers": "catalog:"
 	},
 	"devDependencies": {
-		"@types/bun": "catalog:"
+		"@types/bun": "catalog:",
+		"@types/shell-quote": "catalog:"
 	},
 	"engines": {
 		"bun": ">=1.3.14"
