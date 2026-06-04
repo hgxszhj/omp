@@ -50,6 +50,7 @@
 
 ### Fixed
 
+- Fixed compiled `omp tiny-models download` and local `providers.memoryModel` startup resolving `@huggingface/transformers` runtime metadata from `/$bunfs`, so catalog-based Transformers.js installs use the bundled catalog spec and create the runtime lock parent before installing ([#1763](https://github.com/can1357/oh-my-pi/issues/1763)).
 - Fixed `/review`'s uncommitted-change mode in Jujutsu repositories to read `jj diff --git` from the current workspace, so non-default JJ workspaces include their working-copy changes instead of falling back to the colocated Git checkout.
 - Fixed empty assistant stop retry continuations preserving auto-retry state until a non-empty assistant turn completes or recovery reaches its retry cap.
 - Fixed TTSR rule conditions never matching streamed `edit`/`write` tool calls whose wire format obscures the real content (hashline `+` body rows, apply_patch envelopes, JSON-escaped `write` content). The edit and write tools now expose a `matcherDigest` normalization and TTSR matches against the introduced source text, so rule regexes stay universal regardless of the active edit mode.
