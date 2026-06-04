@@ -55,6 +55,7 @@ const DEFAULT_SETTINGS: Required<TtsrSettings> = {
 	repeatMode: "once",
 	repeatGap: 10,
 	builtinRules: true,
+	builtinRuleMode: "off",
 	disabledRules: [],
 };
 
