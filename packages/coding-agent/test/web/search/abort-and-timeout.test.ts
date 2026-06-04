@@ -22,7 +22,12 @@ import * as provider from "../../../src/web/search/provider";
 import { searchAnthropic } from "../../../src/web/search/providers/anthropic";
 import type { SearchParams } from "../../../src/web/search/providers/base";
 import { searchBrave } from "../../../src/web/search/providers/brave";
-import { withHardTimeout } from "../../../src/web/search/providers/utils";
+import {
+	getSearchHardTimeoutMs,
+	SEARCH_HARD_TIMEOUT_ENV,
+	SEARCH_HARD_TIMEOUT_MS,
+	withHardTimeout,
+} from "../../../src/web/search/providers/utils";
 import type { SearchProviderId, SearchResponse } from "../../../src/web/search/types";
 
 const FAKE_SESSION = {} as ToolSession;
@@ -35,6 +40,16 @@ const fakeStorage = {
 } as unknown as AgentStorage;
 
 describe("withHardTimeout", () => {
+	const originalSearchHardTimeout = process.env[SEARCH_HARD_TIMEOUT_ENV];
+
+	afterEach(() => {
+		if (originalSearchHardTimeout === undefined) {
+			delete process.env[SEARCH_HARD_TIMEOUT_ENV];
+		} else {
+			process.env[SEARCH_HARD_TIMEOUT_ENV] = originalSearchHardTimeout;
+		}
+	});
+
 	it("returns a signal that aborts on the hard timeout when no caller signal is supplied", async () => {
 		const signal = withHardTimeout(undefined, 10);
 		await Bun.sleep(40);
@@ -54,6 +69,30 @@ describe("withHardTimeout", () => {
 		await Bun.sleep(40);
 		expect(signal.aborted).toBe(true);
 		expect(ac.signal.aborted).toBe(false);
+	});
+
+	it("uses OMP_WEB_SEARCH_TIMEOUT_MS as the default hard timeout", async () => {
+		process.env[SEARCH_HARD_TIMEOUT_ENV] = "10";
+		const signal = withHardTimeout(undefined);
+		await Bun.sleep(40);
+		expect(signal.aborted).toBe(true);
+	});
+
+	it("uses the default hard timeout when OMP_WEB_SEARCH_TIMEOUT_MS is unset", () => {
+		expect(getSearchHardTimeoutMs({})).toBe(SEARCH_HARD_TIMEOUT_MS);
+	});
+
+	it("parses positive decimal env overrides", () => {
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "120000" })).toBe(120_000);
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: " 120000 " })).toBe(120_000);
+	});
+
+	it("ignores invalid env overrides to preserve the safety net", () => {
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "0" })).toBe(SEARCH_HARD_TIMEOUT_MS);
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "-1" })).toBe(SEARCH_HARD_TIMEOUT_MS);
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "1e3" })).toBe(SEARCH_HARD_TIMEOUT_MS);
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "0x10" })).toBe(SEARCH_HARD_TIMEOUT_MS);
+		expect(getSearchHardTimeoutMs({ [SEARCH_HARD_TIMEOUT_ENV]: "not-a-number" })).toBe(SEARCH_HARD_TIMEOUT_MS);
 	});
 });
 
