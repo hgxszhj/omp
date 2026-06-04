@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
-### Changed
+### Added
 
-- All native width/slice/truncate/wrap functions (`visible_width_u16`, `slice_with_width_impl`, `truncate_to_width_u16`, `wrap_text_with_ansi_impl`, `extract_segments_impl`) now accept `hangul_compat_jamo_width_override: Option<u8>` to override the Hangul Compatibility Jamo display width at runtime instead of relying solely on the compile-time `cfg!(target_os = "macos")` heuristic. `None` preserves the platform default, `Some(0)` forces Unicode width, `Some(1)` forces narrow (1 cell), `Some(2)` forces wide (2 cells).
+- Added `setHangulCompatJamoWidthOverride(value)` to override the Hangul Compatibility Jamo (U+3131..U+318E) display width at runtime via a process-global atomic, instead of relying solely on the compile-time `cfg!(target_os = "macos")` heuristic. The actual width is decided by the client terminal (not the host OS), so the TUI detects it with a DSR/CPR probe and pushes the result here. Encoding: `0` = platform default (macOS narrow, otherwise UAX#11), `1` = narrow (1 cell), `2` = wide (2 cells), `3` = Unicode width (no correction). The leaf width helpers read this override, so no width/slice/truncate/wrap signatures change.
+
+## [15.9.0] - 2026-06-04
+
+### Fixed
+
+- Bounded sorted `glob()` scans to `maxResults` during uncached traversal and emitted `onMatch` callbacks only for entries admitted to the bounded top-`maxResults` heap so broad OMP `find` progress and timeout partials stay consistent with the returned mtime-ranked set while keeping parent-process memory bounded ([#1761](https://github.com/can1357/oh-my-pi/issues/1761)).
+- Fixed `wrapTextWithAnsi` hanging (infinite loop) on text containing a BEL-terminated string escape — DCS/SOS/PM/APC (`ESC P`/`ESC X`/`ESC ^`/`ESC _`) closed by `BEL` instead of `ST`. `ansi_seq_len_u16` only accepted the `ST` (`ESC \`) terminator for these (OSC already accepted both), so a BEL-terminated APC such as the TUI cursor marker (`ESC _ pi:c BEL`) was left unclassified: it was miscounted as visible width and `break_long_word`'s non-ESC scan could not advance past the `ESC`, spinning forever. The terminator set now matches OSC (ST **or** BEL), and `break_long_word` defensively emits and steps over any escape it cannot classify so a malformed/unknown sequence can never wedge the wrap loop.
 
 ## [15.7.0] - 2026-05-31
 

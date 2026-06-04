@@ -431,8 +431,7 @@ export class Input implements Component, Focusable {
 		let cursorDisplay = prefixText.length;
 		cursorDisplay = Math.max(0, Math.min(cursorDisplay, visibleText.length));
 
-		// Build line with fake cursor
-		// Insert cursor character at cursor position
+		// Build the visible line and insert the cursor marker at the buffer cursor.
 		const graphemes = [...segmenter.segment(visibleText.slice(cursorDisplay))];
 		const cursorGrapheme = graphemes[0];
 

@@ -2,6 +2,7 @@ import {
 	Ellipsis,
 	type ExtractSegmentsResult,
 	extractSegments as nativeExtractSegments,
+	setHangulCompatJamoWidthOverride as nativeSetHangulCompatJamoWidthOverride,
 	sliceWithWidth as nativeSliceWithWidth,
 	truncateToWidth as nativeTruncateToWidth,
 	visibleWidth as nativeVisibleWidth,
@@ -18,6 +19,14 @@ export type HangulCompatibilityJamoWidth = "platform" | "unicode" | 1 | 2;
 
 let hangulCompatibilityJamoWidth: HangulCompatibilityJamoWidth = "platform";
 
+// Wire encoding for the native override (see crates/pi-natives text.rs):
+// 0 = platform default, 1 = narrow, 2 = wide, 3 = unicode (no correction).
+function nativeHangulCompatibilityJamoOverride(width: HangulCompatibilityJamoWidth): number {
+	if (width === "unicode") return 3;
+	if (typeof width === "number") return width;
+	return 0;
+}
+
 export function getHangulCompatibilityJamoWidth(): HangulCompatibilityJamoWidth {
 	return hangulCompatibilityJamoWidth;
 }
@@ -25,28 +34,77 @@ export function getHangulCompatibilityJamoWidth(): HangulCompatibilityJamoWidth 
 export function setHangulCompatibilityJamoWidth(width: HangulCompatibilityJamoWidth): boolean {
 	const changed = hangulCompatibilityJamoWidth !== width;
 	hangulCompatibilityJamoWidth = width;
+	nativeSetHangulCompatJamoWidthOverride(nativeHangulCompatibilityJamoOverride(width));
 	return changed;
 }
 
 export function resetHangulCompatibilityJamoWidthForTests(): void {
 	hangulCompatibilityJamoWidth = "platform";
+	nativeSetHangulCompatJamoWidthOverride(0);
 }
 
-function nativeHangulCompatibilityJamoWidth(): number | null {
-	if (hangulCompatibilityJamoWidth === "unicode") return 0;
-	if (typeof hangulCompatibilityJamoWidth === "number") return hangulCompatibilityJamoWidth;
-	return null;
+export type TextSizingScale = 1 | 2 | 3;
+export type TextSizingVerticalAlign = "top" | "bottom" | "center";
+export type TextSizingHorizontalAlign = "left" | "right" | "center";
+
+export interface TextSizingOptions {
+	scale?: TextSizingScale;
+	widthCells?: number;
+	verticalAlign?: TextSizingVerticalAlign;
+	horizontalAlign?: TextSizingHorizontalAlign;
+}
+
+const OSC66_UNSAFE = /[\x00-\x1f\x7f-\x9f]/u;
+const OSC66_UNSAFE_GLOBAL = /[\x00-\x1f\x7f-\x9f]/gu;
+
+function textSizingVerticalAlignValue(align: TextSizingVerticalAlign | undefined): number | undefined {
+	switch (align) {
+		case "top":
+			return 0;
+		case "bottom":
+			return 1;
+		case "center":
+			return 2;
+		default:
+			return undefined;
+	}
+}
+
+function textSizingHorizontalAlignValue(align: TextSizingHorizontalAlign | undefined): number | undefined {
+	switch (align) {
+		case "left":
+			return 0;
+		case "right":
+			return 1;
+		case "center":
+			return 2;
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * Encode a plain-text span using Kitty's OSC 66 text-sizing protocol. The TUI
+ * emits only safe UTF-8 payloads and ST terminators so its ANSI parser and the
+ * terminal agree on span boundaries.
+ */
+export function encodeTextSized(text: string, options: TextSizingOptions = {}): string {
+	const metadata: string[] = [];
+	if (options.scale !== undefined) metadata.push(`s=${options.scale}`);
+	if (options.widthCells !== undefined && Number.isFinite(options.widthCells)) {
+		metadata.push(`w=${Math.max(0, Math.trunc(options.widthCells))}`);
+	}
+	const verticalAlign = textSizingVerticalAlignValue(options.verticalAlign);
+	if (verticalAlign !== undefined) metadata.push(`v=${verticalAlign}`);
+	const horizontalAlign = textSizingHorizontalAlignValue(options.horizontalAlign);
+	if (horizontalAlign !== undefined) metadata.push(`h=${horizontalAlign}`);
+
+	const safeText = OSC66_UNSAFE.test(text) ? text.replace(OSC66_UNSAFE_GLOBAL, " ") : text;
+	return `\x1b]66;${metadata.join(":")};${safeText}\x1b\\`;
 }
 
 export function sliceWithWidth(line: string, startCol: number, length: number, strict?: boolean | null): SliceResult {
-	return nativeSliceWithWidth(
-		line,
-		startCol,
-		length,
-		strict ?? null,
-		getDefaultTabWidth(),
-		nativeHangulCompatibilityJamoWidth(),
-	);
+	return nativeSliceWithWidth(line, startCol, length, strict ?? null, getDefaultTabWidth());
 }
 
 export function truncateToWidth(
@@ -70,12 +128,11 @@ export function truncateToWidth(
 		resolvedEllipsis ?? Ellipsis.Unicode,
 		pad ?? false,
 		getDefaultTabWidth(),
-		nativeHangulCompatibilityJamoWidth(),
 	);
 }
 
 export function wrapTextWithAnsi(text: string, width: number): string[] {
-	return nativeWrapTextWithAnsi(text, width, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
+	return nativeWrapTextWithAnsi(text, width, getDefaultTabWidth());
 }
 
 export function extractSegments(
@@ -85,15 +142,7 @@ export function extractSegments(
 	afterLen: number,
 	strictAfter: boolean,
 ): ExtractSegmentsResult {
-	return nativeExtractSegments(
-		line,
-		beforeEnd,
-		afterStart,
-		afterLen,
-		strictAfter,
-		getDefaultTabWidth(),
-		nativeHangulCompatibilityJamoWidth(),
-	);
+	return nativeExtractSegments(line, beforeEnd, afterStart, afterLen, strictAfter, getDefaultTabWidth());
 }
 
 // Pre-allocated space buffer for padding
@@ -136,9 +185,7 @@ const ANSI_ESCAPE_REGEX =
 function pictographicSpanWidth(span: string): number {
 	let width = 0;
 	for (const { segment } of segmenter.segment(span)) {
-		width += EXTENDED_PICTOGRAPHIC_REGEX.test(segment)
-			? 2
-			: nativeVisibleWidth(segment, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
+		width += EXTENDED_PICTOGRAPHIC_REGEX.test(segment) ? 2 : nativeVisibleWidth(segment, getDefaultTabWidth());
 	}
 	return width;
 }
@@ -184,9 +231,9 @@ export function visibleWidthRaw(str: string): number {
 	for (let i = 0; i < str.length; i++) {
 		const code = str.charCodeAt(i);
 		if (code < 0x20 || code > 0x7e) {
-			return str.includes("\u200d")
-				? visibleWidthByGrapheme(str)
-				: nativeVisibleWidth(str, getDefaultTabWidth(), nativeHangulCompatibilityJamoWidth());
+			const tabWidth = getDefaultTabWidth();
+			if (str.includes("\x1b]66;")) return nativeVisibleWidth(str, tabWidth);
+			return str.includes("\u200d") ? visibleWidthByGrapheme(str) : nativeVisibleWidth(str, tabWidth);
 		}
 	}
 	return str.length;

@@ -216,7 +216,7 @@ describe("Input component", () => {
 		expect(col).toBe(expectedCol);
 	});
 
-	it("hardware cursor mode emits marker without inverse-video fake cursor", () => {
+	it("terminal cursor mode emits marker without inverse-video software cursor", () => {
 		const input = new Input();
 		input.focused = true;
 		input.setUseTerminalCursor(true);
@@ -227,5 +227,6 @@ describe("Input component", () => {
 		expect(line).toContain(CURSOR_MARKER);
 		expect(line).not.toContain("\x1b[7m");
 		expect(line.replaceAll(CURSOR_MARKER, "")).toContain("abc");
+		expect(input.getUseTerminalCursor()).toBe(true);
 	});
 });
