@@ -138,6 +138,23 @@ describe("visibleWidth — runtime Hangul Compatibility Jamo profile", () => {
 		expect(visibleWidth("\u3164")).toBe(0);
 	});
 
+	it("never widens the zero-width filler (U+3164) past the narrow correction", () => {
+		// The probe only measures a visible jamo (ㅁ). The invisible filler must
+		// not inherit a wide (2-cell) probe result — a wide terminal renders it
+		// at its Unicode width (0). Otherwise IME empty-syllable placeholders
+		// overcount the cursor/truncation math by 2 cells.
+		setHangulCompatibilityJamoWidth(2);
+		expect(visibleWidth("ㅁ")).toBe(2);
+		expect(visibleWidth("\u3164")).toBe(0);
+		// Filler mixed with visible jamo: 2 visible (2 cells each) + filler (0).
+		expect(visibleWidth("ㅁ\u3164ㅁ")).toBe(4);
+
+		// The narrow correction (1 cell) still applies to the filler, matching
+		// the macOS blanket behavior.
+		setHangulCompatibilityJamoWidth(1);
+		expect(visibleWidth("\u3164")).toBe(1);
+	});
+
 	it("does not apply the jamo profile to composed Hangul syllables", () => {
 		setHangulCompatibilityJamoWidth(1);
 		expect(visibleWidth("안녕")).toBe(4);

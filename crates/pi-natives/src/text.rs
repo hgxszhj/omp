@@ -583,6 +583,14 @@ fn apply_hangul_compat_jamo_delta(width: usize, c: char) -> usize {
 		return width;
 	};
 	let unicode_width = UnicodeWidthChar::width(c).unwrap_or(0);
+	// The zero-width filler (U+3164 HANGUL FILLER) is an invisible placeholder.
+	// The probe only measures a *visible* jamo, so only the narrow correction
+	// (target 1) applies to the filler; a wide terminal renders it at its
+	// Unicode width (0), not the probed visible-jamo width. Never widen a
+	// zero-width jamo past the narrow correction.
+	if unicode_width == 0 && target > 1 {
+		return width;
+	}
 	if unicode_width > target {
 		width.saturating_sub(unicode_width - target)
 	} else {
@@ -600,6 +608,13 @@ fn char_width_corrected(c: char) -> Option<usize> {
 	if is_hangul_compat_jamo(c)
 		&& let Some(target) = hangul_compat_jamo_target_width()
 	{
+		// Zero-width filler (U+3164): only the narrow correction applies — a
+		// wide terminal renders it at its Unicode width (0), not the probed
+		// visible-jamo width. See apply_hangul_compat_jamo_delta.
+		let unicode_width = UnicodeWidthChar::width(c).unwrap_or(0);
+		if unicode_width == 0 && target > 1 {
+			return Some(unicode_width);
+		}
 		return Some(target);
 	}
 	UnicodeWidthChar::width(c)
