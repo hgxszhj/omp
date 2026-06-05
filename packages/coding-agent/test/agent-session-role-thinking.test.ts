@@ -105,6 +105,121 @@ describe("AgentSession role model thinking behavior", () => {
 		expect(session.thinkingLevel).toBe("off");
 	});
 
+	it("enters auto mode when cycling into a role configured with :auto", async () => {
+		const defaultModel = getAnthropicModelOrThrow("claude-sonnet-4-5");
+		const slowModel = getAnthropicModelOrThrow("claude-sonnet-4-6");
+
+		await createSession({
+			initialModelId: defaultModel.id,
+			initialThinkingLevel: Effort.High,
+			modelRoles: {
+				default: `${defaultModel.provider}/${defaultModel.id}:high`,
+				slow: `${slowModel.provider}/${slowModel.id}:auto`,
+			},
+		});
+
+		expect(session.isAutoThinking).toBe(false);
+
+		const toSlow = await session.cycleRoleModels(["default", "slow"]);
+		expect(toSlow?.role).toBe("slow");
+		expect(toSlow?.model.id).toBe(slowModel.id);
+		expect(session.isAutoThinking).toBe(true);
+		expect(session.configuredThinkingLevel()).toBe(AUTO_THINKING);
+
+		// Cycling back into a concrete role leaves auto.
+		const toDefault = await session.cycleRoleModels(["default", "slow"]);
+		expect(toDefault?.role).toBe("default");
+		expect(session.isAutoThinking).toBe(false);
+		expect(session.thinkingLevel).toBe(Effort.High);
+	});
+
+	it("resets per-role auto to the inherited default when cycling onto a bare role", async () => {
+		const defaultModel = getAnthropicModelOrThrow("claude-sonnet-4-5");
+		const slowModel = getAnthropicModelOrThrow("claude-sonnet-4-6");
+
+		await createSession({
+			initialModelId: defaultModel.id,
+			initialThinkingLevel: Effort.High,
+			modelRoles: {
+				default: `${defaultModel.provider}/${defaultModel.id}:auto`,
+				slow: `${slowModel.provider}/${slowModel.id}`, // bare — inherits defaultThinkingLevel
+			},
+		});
+		sessionSettings.set("defaultThinkingLevel", Effort.Low);
+
+		// Enter auto via the default role.
+		await session.cycleRoleModels(["default", "slow"]); // → slow (bare)
+		const toAuto = await session.cycleRoleModels(["default", "slow"]); // → default (:auto)
+		expect(toAuto?.role).toBe("default");
+		expect(session.isAutoThinking).toBe(true);
+
+		// Cycling onto the bare role must drop auto and inherit defaultThinkingLevel,
+		// not leak the previous per-role auto.
+		const toBare = await session.cycleRoleModels(["default", "slow"]); // → slow (bare)
+		expect(toBare?.role).toBe("slow");
+		expect(session.isAutoThinking).toBe(false);
+		expect(session.thinkingLevel).toBe(Effort.Low);
+	});
+
+	it("setModelTemporary enters auto thinking when given AUTO_THINKING", async () => {
+		const defaultModel = getAnthropicModelOrThrow("claude-sonnet-4-5");
+		const planModel = getAnthropicModelOrThrow("claude-sonnet-4-6");
+
+		await createSession({
+			initialModelId: defaultModel.id,
+			initialThinkingLevel: Effort.High,
+			modelRoles: { default: `${defaultModel.provider}/${defaultModel.id}:high` },
+		});
+		expect(session.isAutoThinking).toBe(false);
+
+		await session.setModelTemporary(planModel, AUTO_THINKING);
+		expect(session.model?.id).toBe(planModel.id);
+		expect(session.isAutoThinking).toBe(true);
+	});
+
+	it("scoped model cycle applies each entry's own auto/level, not sticky auto", async () => {
+		const autoModel = getAnthropicModelOrThrow("claude-sonnet-4-5");
+		const highModel = getAnthropicModelOrThrow("claude-sonnet-4-6");
+		const agent = new Agent({
+			initialState: {
+				model: autoModel,
+				systemPrompt: ["Test"],
+				tools: [],
+				messages: [],
+				thinkingLevel: resolveProvisionalAutoLevel(autoModel),
+			},
+		});
+		const authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth-scoped-cycle.db"));
+		authStorages.push(authStorage);
+		authStorage.setRuntimeApiKey("anthropic", "test-key");
+		const modelRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models-scoped-cycle.yml"));
+		sessionSettings = Settings.isolated();
+		session = new AgentSession({
+			agent,
+			sessionManager: SessionManager.inMemory(),
+			settings: sessionSettings,
+			modelRegistry,
+			thinkingLevel: AUTO_THINKING,
+			scopedModels: [
+				{ model: autoModel, auto: true },
+				{ model: highModel, thinkingLevel: Effort.High },
+			],
+		});
+
+		expect(session.isAutoThinking).toBe(true);
+
+		// Cycle onto the concrete `:high` entry — must apply high, not keep auto sticky.
+		const toHigh = await session.cycleModel("forward");
+		expect(toHigh?.model.id).toBe(highModel.id);
+		expect(session.isAutoThinking).toBe(false);
+		expect(session.thinkingLevel).toBe(Effort.High);
+
+		// Cycle back onto the `:auto` entry — re-enters auto.
+		const toAuto = await session.cycleModel("forward");
+		expect(toAuto?.model.id).toBe(autoModel.id);
+		expect(session.isAutoThinking).toBe(true);
+	});
+
 	it("preserves current thinking when switching into default/no-suffix role", async () => {
 		const defaultModel = getAnthropicModelOrThrow("claude-sonnet-4-5");
 		const slowModel = getAnthropicModelOrThrow("claude-sonnet-4-6");
