@@ -486,6 +486,7 @@ export class ProcessTerminal implements Terminal {
 				}
 			}
 
+			let reassembledFromProbe = false;
 			if (
 				this.#publicCsiResponseBuffer ||
 				(publicCsiPartialPattern.test(sequence) && this.#hangulCompatibilityJamoWidthProbe)
@@ -498,26 +499,35 @@ export class ProcessTerminal implements Terminal {
 						this.#publicCsiResponseBuffer = "";
 						return;
 					}
-					const lastChar = this.#publicCsiResponseBuffer.at(-1)!;
-					const lastCode = lastChar.charCodeAt(0);
-					if (lastCode >= 0x40 && lastCode <= 0x7e) {
+					// The public buffer only ever reassembles a CPR (jamo probe), so
+					// 'R' is the sole valid terminator. Any other trailing byte means
+					// the reply diverged and is handled below.
+					if (this.#publicCsiResponseBuffer.endsWith("R")) {
 						sequence = this.#publicCsiResponseBuffer;
 						this.#publicCsiResponseBuffer = "";
+						reassembledFromProbe = true;
 					} else if (!publicCsiPartialPattern.test(this.#publicCsiResponseBuffer)) {
+						// Diverged from a CPR shape — drop the buffered probe noise but
+						// let the current chunk fall through so real input is not eaten.
 						this.#publicCsiResponseBuffer = "";
-						return;
 					} else {
 						return;
 					}
 				}
 			}
 
-			const cursorPosition = parseTerminalCursorPositionResponse(sequence);
-			// Swallow any CPR response unconditionally — the TUI never emits DSR 6
-			// queries outside this probe, so any CPR is ours, even if the probe timed out.
-			if (cursorPosition) {
-				this.#handleHangulCompatibilityJamoWidthProbeResponse(cursorPosition);
-				return;
+			// CSI <row>;<col>R is ambiguous: it is our probe's cursor-position
+			// report, but also a modified function key (e.g. shift+F3 = CSI 1;2R
+			// under modifyOtherKeys/kitty). Only treat it as a CPR while a probe is
+			// in flight, or when it was reassembled from our probe buffer (a split
+			// reply whose tail can land just after the probe timed out). Otherwise
+			// let it through so real key input is not dropped.
+			if (this.#hangulCompatibilityJamoWidthProbe || reassembledFromProbe) {
+				const cursorPosition = parseTerminalCursorPositionResponse(sequence);
+				if (cursorPosition) {
+					this.#handleHangulCompatibilityJamoWidthProbeResponse(cursorPosition);
+					return;
+				}
 			}
 
 			// In-band resize report (DEC mode 2048). Unsolicited and not tied to a
@@ -870,8 +880,10 @@ export class ProcessTerminal implements Terminal {
 		if (this.#hangulCompatibilityJamoWidthProbe) return;
 		const probe: { before?: TerminalCursorPosition; timeout?: Timer } = {};
 		probe.timeout = setTimeout(() => {
+			// Resolve to the platform default but leave any in-flight public-CSI
+			// buffer to keep draining, so a split CPR tail that lands just after the
+			// timeout is still reassembled and swallowed instead of leaking as input.
 			this.#hangulCompatibilityJamoWidthProbe = undefined;
-			this.#publicCsiResponseBuffer = "";
 		}, HANGUL_COMPAT_JAMO_WIDTH_PROBE_TIMEOUT_MS);
 		probe.timeout.unref?.();
 		this.#hangulCompatibilityJamoWidthProbe = probe;
