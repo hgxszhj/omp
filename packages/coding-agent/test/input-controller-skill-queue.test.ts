@@ -56,7 +56,12 @@ type StubEditor = {
 	onSubmit?: (text: string) => Promise<void>;
 };
 
-function createStubInputControllerContext(opts: { skillCommands: Map<string, string>; isStreaming: boolean }) {
+function createStubInputControllerContext(opts: {
+	skillCommands: Map<string, string>;
+	isStreaming: boolean;
+	pendingImages?: InteractiveModeContext["pendingImages"];
+	extensionRunner?: unknown;
+}) {
 	let editorText = "";
 	const editor: StubEditor = {
 		setText(text) {
@@ -84,16 +89,17 @@ function createStubInputControllerContext(opts: { skillCommands: Map<string, str
 			isCompacting: false,
 			isBashRunning: false,
 			isEvalRunning: false,
-			extensionRunner: undefined,
+			extensionRunner: opts.extensionRunner,
 			enqueueCustomMessageDisplay,
 			promptCustomMessage,
 		},
 		showError,
 		updatePendingMessagesDisplay,
+		updateEditorBorderColor: () => {},
 		// Defaults that InputController touches on submit but don't matter here.
 		isBashMode: false,
 		isPythonMode: false,
-		pendingImages: [],
+		pendingImages: opts.pendingImages ?? [],
 		isBackgrounded: false,
 		loopModeEnabled: false,
 		compactionQueuedMessages: [],
@@ -104,7 +110,7 @@ function createStubInputControllerContext(opts: { skillCommands: Map<string, str
 	return { ctx, editor, enqueueCustomMessageDisplay, promptCustomMessage };
 }
 
-describe("InputController #invokeSkillCommand (E1-E3)", () => {
+describe("InputController #invokeSkillCommands (E1-E3)", () => {
 	let tempDir: TempDir;
 	let skillCommands: Map<string, string>;
 
@@ -185,6 +191,256 @@ describe("InputController #invokeSkillCommand (E1-E3)", () => {
 		}
 		const messageArg = firstCall[0];
 		expect(messageArg.details.__pendingDisplayTag).toBeUndefined();
+	});
+});
+
+describe("InputController multi-skill references", () => {
+	let tempDir: TempDir;
+	let skillCommands: Map<string, string>;
+
+	beforeEach(() => {
+		tempDir = TempDir.createSync("@pi-skill-multi-");
+		const alpha = writeSkillFile(tempDir.path(), "alpha", "Alpha body.");
+		const beta = writeSkillFile(tempDir.path(), "beta", "Beta body.");
+		const review = writeSkillFile(tempDir.path(), "_review", "Review body.");
+		skillCommands = new Map<string, string>([
+			["skill:alpha", alpha],
+			["skill:beta", beta],
+			["skill:_review", review],
+		]);
+	});
+
+	afterEach(() => {
+		tempDir.removeSync();
+		vi.restoreAllMocks();
+	});
+
+	it("loads a skill whose name is not alphanumeric-bounded (e.g. _review)", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		editor.setText("/skill:_review");
+		await editor.onSubmit?.("/skill:_review");
+
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as {
+			content: string;
+			details: SkillPromptDetails;
+		};
+		expect(messageArg.content).toContain("Review body.");
+		expect(messageArg.details.name).toBe("_review");
+	});
+
+	it("trims trailing punctuation around inline references", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "use /skill:alpha, and /skill:beta.";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as { details: SkillPromptDetails };
+		expect(messageArg.details.skills?.map(s => s.name)).toEqual(["alpha", "beta"]);
+	});
+
+	it("forwards extension-updated images instead of the stale clipboard buffer", async () => {
+		// An input extension can rewrite the image array before submission. The
+		// skill path must dispatch those post-extension images, not re-read the
+		// original pendingImages (Codex P2).
+		const original = { type: "image" as const, data: "ORIGINAL", mimeType: "image/png" };
+		const updated = { type: "image" as const, data: "EXTENSION", mimeType: "image/png" };
+		const emitInput = vi.fn(async () => ({ handled: false, images: [updated] }));
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+			pendingImages: [original],
+			extensionRunner: { hasHandlers: (kind: string) => kind === "input", emitInput },
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "analyze this /skill:alpha";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		expect(emitInput).toHaveBeenCalledTimes(1);
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const message = promptCustomMessage.mock.calls[0]![0] as unknown as {
+			content: Array<{ type: string; data?: string }>;
+		};
+		const images = message.content.filter(part => part.type === "image");
+		expect(images).toEqual([updated]);
+		// The consumed clipboard buffer is cleared so it cannot re-attach.
+		expect(ctx.pendingImages).toEqual([]);
+	});
+
+	it("does not consume a /skill: reference inside a fenced code block", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		// Only a fenced code block — no prose reference — so #invokeSkillCommands
+		// returns false and the message falls through to the normal-submit path.
+		// The minimal stub can't service that path, so it rejects; crucially no
+		// skill was dispatched.
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "```\n/skill:alpha\n```";
+		editor.setText(text);
+		await expect(editor.onSubmit?.(text)).rejects.toBeDefined();
+		expect(promptCustomMessage).not.toHaveBeenCalled();
+	});
+
+	it("does not hijack a /skill: reference inside a bash command", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const handleBashCommand = vi.fn(async () => {});
+		(ctx as unknown as Record<string, unknown>).handleBashCommand = handleBashCommand;
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		await editor.onSubmit?.("! echo /skill:alpha");
+
+		expect(promptCustomMessage).not.toHaveBeenCalled();
+		expect(handleBashCommand).toHaveBeenCalledWith("echo /skill:alpha", false);
+	});
+
+	it("does not hijack a /skill: reference inside a python command", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const handlePythonCommand = vi.fn(async () => {});
+		(ctx as unknown as Record<string, unknown>).handlePythonCommand = handlePythonCommand;
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		await editor.onSubmit?.("$ print('/skill:alpha')");
+
+		expect(promptCustomMessage).not.toHaveBeenCalled();
+		expect(handlePythonCommand).toHaveBeenCalledWith("print('/skill:alpha')", false);
+	});
+
+	it("forwards pending images with an inline skill reference and clears them", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		(ctx as unknown as { pendingImages: unknown[] }).pendingImages = [
+			{ type: "image", data: "abc", mimeType: "image/png" },
+		];
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "look at this /skill:alpha";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const content = (promptCustomMessage.mock.calls[0]![0] as unknown as { content: unknown }).content;
+		expect(Array.isArray(content)).toBe(true);
+		const parts = content as Array<{ type: string; text?: string }>;
+		expect(parts.some(p => p.type === "image")).toBe(true);
+		expect(parts.find(p => p.type === "text")?.text).toContain("Alpha body.");
+		expect((ctx as unknown as { pendingImages: unknown[] }).pendingImages).toHaveLength(0);
+	});
+
+	it("loads prose references but ignores ones inside code blocks", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "run /skill:alpha\n```\n/skill:beta\n```";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as {
+			content: string;
+			details: SkillPromptDetails;
+		};
+		expect(messageArg.details.skills?.map(s => s.name)).toEqual(["alpha"]);
+		expect(messageArg.content).toContain("Alpha body.");
+		expect(messageArg.content).not.toContain("Beta body.");
+	});
+
+	it("loads every referenced skill and preserves prose for multiple inline references", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "use /skill:alpha then /skill:beta to finish";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as {
+			content: string;
+			details: SkillPromptDetails;
+		};
+		expect(messageArg.content).toContain("Alpha body.");
+		expect(messageArg.content).toContain("Beta body.");
+		expect(messageArg.content).toContain(`User: ${text}`);
+		expect(messageArg.details.skills?.map(s => s.name)).toEqual(["alpha", "beta"]);
+	});
+
+	it("loads a single skill referenced inline within prose", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		const text = "please run /skill:beta carefully";
+		editor.setText(text);
+		await editor.onSubmit?.(text);
+
+		expect(promptCustomMessage).toHaveBeenCalledTimes(1);
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as {
+			content: string;
+			details: SkillPromptDetails;
+		};
+		expect(messageArg.content).toContain("Beta body.");
+		expect(messageArg.content).toContain(`User: ${text}`);
+		expect(messageArg.details.skills?.map(s => s.name)).toEqual(["beta"]);
+	});
+
+	it("keeps single-skill args and omits the multi-skill list for a leading invocation", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands,
+			isStreaming: false,
+		});
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		editor.setText("/skill:alpha do the thing");
+		await editor.onSubmit?.("/skill:alpha do the thing");
+
+		const messageArg = promptCustomMessage.mock.calls[0]![0] as unknown as { details: SkillPromptDetails };
+		expect(messageArg.details.args).toBe("do the thing");
+		expect(messageArg.details.skills).toBeUndefined();
+	});
+
+	it("ignores unknown skill references and falls through when none are registered", async () => {
+		const { ctx, editor, promptCustomMessage } = createStubInputControllerContext({
+			skillCommands: new Map<string, string>(),
+			isStreaming: false,
+		});
+		// No `onInputCallback`/title machinery on the stub, so a fall-through to the
+		// normal-message path would throw — assert it does, proving the unknown
+		// `/skill:` ref was NOT consumed as a skill invocation.
+		const controller = new InputController(ctx);
+		controller.setupEditorSubmitHandler();
+		editor.setText("use /skill:ghost now");
+		await expect(editor.onSubmit?.("use /skill:ghost now")).rejects.toBeDefined();
+		expect(promptCustomMessage).not.toHaveBeenCalled();
 	});
 });
 

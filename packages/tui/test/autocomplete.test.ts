@@ -292,3 +292,86 @@ describe("trySyncSlashCompletion", () => {
 		expect(result!.items.map(i => i.value)).toEqual(["model"]);
 	});
 });
+
+describe("inline slash command completion", () => {
+	const commands = [
+		{ name: "skill:cleanup", description: "Cleanup skill", inlineEligible: true },
+		{ name: "skill:deploy", description: "Deploy skill", inlineEligible: true },
+		{ name: "clear", description: "Clear the screen" },
+		{ name: "status", description: "Show status" },
+	];
+
+	it("completes an inline skill reference after prose", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		const line = "use /skill:clea";
+		const result = await provider.getSuggestions([line], 0, line.length);
+		expect(result).not.toBeNull();
+		expect(result!.prefix).toBe("/skill:clea");
+		expect(result!.items.map(i => i.value)).toEqual(["skill:cleanup"]);
+	});
+
+	it("offers inline-eligible skills (by name prefix) but not control commands mid-line", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		const line = "do /s"; // prefix of "skill:*" and of the non-inline "status"
+		const result = await provider.getSuggestions([line], 0, line.length);
+		expect(result).not.toBeNull();
+		const values = result!.items.map(i => i.value);
+		expect(values).toContain("skill:cleanup");
+		expect(values).toContain("skill:deploy");
+		expect(values).not.toContain("status"); // matches the prefix but is not inlineEligible
+	});
+
+	it("matches inline tokens by name prefix, not fuzzily, so path-like tokens fall through", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		// "cl" fuzzily matches "skill:cleanup" but is not a name prefix and looks like
+		// the start of an absolute path (`/cl...`) — it must not return skills.
+		const result = await provider.getSuggestions(["open /cl"], 0, "open /cl".length);
+		expect(result?.items.some(i => i.value.startsWith("skill:")) ?? false).toBe(false);
+	});
+
+	it("offers control commands for a leading slash token", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		const result = await provider.getSuggestions(["/cle"], 0, 4);
+		expect(result).not.toBeNull();
+		expect(result!.items.map(i => i.value)).toContain("clear");
+	});
+
+	it("does not treat an absolute-path token as an inline command", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		const line = "open /skill:cleanup/extra"; // inner slash → not a command token
+		const result = await provider.getSuggestions([line], 0, line.length);
+		expect(result?.items.some(i => i.value.startsWith("skill:")) ?? false).toBe(false);
+	});
+	it("treats a slash on a later line of a multi-line prompt as inline (no control commands)", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		// `/skill:cl` on line 2 is NOT the leading command — earlier line has prose.
+		const result = await provider.getSuggestions(["explain this", "/skill:cl"], 1, "/skill:cl".length);
+		expect(result).not.toBeNull();
+		const values = result!.items.map(i => i.value);
+		expect(values).toContain("skill:cleanup");
+		expect(values).not.toContain("clear");
+	});
+
+	it("treats a leading slash after blank lines as the leading command", async () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		// Only blank lines precede `/cle`, so the full command pool applies.
+		const result = await provider.getSuggestions(["", "/cle"], 1, "/cle".length);
+		expect(result).not.toBeNull();
+		expect(result!.items.map(i => i.value)).toContain("clear");
+	});
+
+	it("replaces only the inline token and preserves the rest of the line", () => {
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		const line = "use /skill:clea and /skill:deploy";
+		const cursorCol = "use /skill:clea".length;
+		const result = provider.applyCompletion(
+			[line],
+			0,
+			cursorCol,
+			{ value: "skill:cleanup", label: "skill:cleanup" },
+			"/skill:clea",
+		);
+		expect(result.lines[0]).toBe("use /skill:cleanup  and /skill:deploy");
+		expect(result.cursorCol).toBe("use /skill:cleanup ".length);
+	});
+});

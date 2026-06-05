@@ -13,7 +13,12 @@
 
 - Fixed inline images (added in 15.9) rendering as a wall of empty PUA box glyphs and producing laggy scrolling on Kitty-protocol terminals that do not implement Unicode placeholders — most notably WezTerm (per upstream wezterm/wezterm#986, placeholder support is still unchecked) and the tmux/screen `getFallbackImageProtocol` path that forces Kitty mode even on non-supporting outer terminals (Terminal.app, etc.). `unicodePlaceholders` now defaults on only for `kitty` and `ghostty`; everything else falls back to direct `a=p,i=…,p=…` placement, which those paths already render correctly. `PI_NO_KITTY_PLACEHOLDERS=1` is still honored as a hard opt-out, and a new `PI_KITTY_PLACEHOLDERS=1` opts in on otherwise-unsupported terminals (e.g. a wezterm nightly that has merged placeholder support) ([#1877](https://github.com/can1357/oh-my-pi/issues/1877)).
 
+### Added
+
+- Added inline slash-command completion. `CombinedAutocompleteProvider` and `Editor` now complete `/command` tokens at any whitespace boundary, not only the leading token, gated by a new optional `SlashCommand.inlineEligible` flag so hosts can offer several inline command/skill references in one message. Absolute-path completion and leading-command behavior are unchanged; completing an inline reference applies the token without submitting the message. ([#1858](https://github.com/can1357/oh-my-pi/pull/1858) by [@ephraimduncan](https://github.com/ephraimduncan))
+
 ## [15.9.1] - 2026-06-04
+
 ### Fixed
 
 - Fixed the OSC 11 appearance poll re-querying every 2s forever on terminals that support Mode 2031 but never change theme, whose repeated OSC 11/DA1 writes cleared the user's active text selection (breaking copy every 2 seconds). The poll now stops as soon as DECRQM confirms Mode 2031 support, since push notifications make polling redundant.

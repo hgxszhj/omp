@@ -56,6 +56,28 @@ function isTokenStart(text: string, index: number): boolean {
 	return index === 0 || PATH_DELIMITERS.has(text[index - 1] ?? "");
 }
 
+/**
+ * Locate the slash-command token ending at the cursor. A slash token begins at
+ * the start of the line or immediately after whitespace, starts with "/", and
+ * contains no inner "/" or whitespace — so absolute paths (`/bin/sh`) and
+ * argument text are excluded. `atLineStart` is true when only whitespace precedes
+ * the token *on the current line*; whether the token is the leading command of
+ * the whole message also depends on the earlier lines (decided by the caller).
+ * Returns null when the text before the cursor is not such a token. MUST stay in
+ * sync with the editor's inline-slash trigger grammar.
+ */
+function findSlashCommandToken(textBeforeCursor: string): { token: string; atLineStart: boolean } | null {
+	let start = textBeforeCursor.length;
+	while (start > 0 && !/\s/.test(textBeforeCursor[start - 1] ?? "")) {
+		start -= 1;
+	}
+	const token = textBeforeCursor.slice(start);
+	if (!token.startsWith("/")) return null;
+	if (token.indexOf("/", 1) !== -1) return null;
+	const atLineStart = textBeforeCursor.slice(0, start).trim() === "";
+	return { token, atLineStart };
+}
+
 function extractQuotedPrefix(text: string): string | null {
 	const quoteStart = findUnclosedQuoteStart(text);
 	if (quoteStart === null) {
@@ -167,6 +189,14 @@ export interface SlashCommand {
 	getArgumentCompletions?(argumentPrefix: string): Awaitable<AutocompleteItem[] | null>;
 	/** Return inline hint text for the current argument state (shown as dim ghost text after cursor) */
 	getInlineHint?(argumentText: string): string | null;
+	/**
+	 * When true, this command can be completed as an inline reference at any
+	 * token boundary (not only as the leading command of a message) — e.g.
+	 * skills and text-expanding templates that may be referenced several times
+	 * in one prompt. Control commands that take over the whole turn leave this
+	 * falsey so they stay leading-only.
+	 */
+	inlineEligible?: boolean;
 }
 
 export interface AutocompleteProvider {
@@ -265,53 +295,38 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			};
 		}
 
-		// Check for slash commands
+		// Slash commands and inline skill references. A leading slash token (first
+		// token of the first line) opens the full command palette and may take
+		// arguments. An inline token (any later token boundary) references an
+		// `inlineEligible` command and is matched by NAME PREFIX only — fuzzy /
+		// description matching would let an ordinary partial absolute path (`/u`,
+		// `/bin`) match skill names and shadow the file-path completion below, so a
+		// non-prefix inline token falls through to path completion instead.
+		const slashToken = findSlashCommandToken(textBeforeCursor);
+		if (slashToken) {
+			const priorLinesBlank = lines.slice(0, cursorLine).every(line => line.trim() === "");
+			const isLeading = slashToken.atLineStart && priorLinesBlank;
+			const lowerPrefix = slashToken.token.slice(1).toLowerCase();
+			if (isLeading) {
+				const matches = this.#matchCommandNames(this.#commands, lowerPrefix);
+				if (matches.length === 0) return null;
+				return { items: matches, prefix: slashToken.token };
+			}
+			const inlinePool = this.#commands.filter(cmd => {
+				if (!("inlineEligible" in cmd) || !cmd.inlineEligible) return false;
+				return cmd.name.toLowerCase().startsWith(lowerPrefix);
+			});
+			if (inlinePool.length > 0) {
+				return { items: this.#matchCommandNames(inlinePool, lowerPrefix), prefix: slashToken.token };
+			}
+			// No inline command matches this prefix — fall through to path completion.
+		}
+
+		// Leading command argument completion: the line begins with "/cmd " and
+		// the cursor sits in the argument region.
 		if (textBeforeCursor.startsWith("/")) {
 			const spaceIndex = textBeforeCursor.indexOf(" ");
-
-			if (spaceIndex === -1) {
-				// No space yet - complete command names
-				const prefix = textBeforeCursor.slice(1); // Remove the "/"
-				const lowerPrefix = prefix.toLowerCase();
-
-				// Filter commands using fuzzy matching (subsequence match)
-				const matches = this.#commands
-					.filter(cmd => {
-						const name = "name" in cmd ? cmd.name : cmd.value;
-						if (!name) return false;
-						// Match name or description
-						if (fuzzyMatch(lowerPrefix, name.toLowerCase())) return true;
-						const desc = cmd.description?.toLowerCase();
-						return desc ? fuzzyMatch(lowerPrefix, desc) : false;
-					})
-					.map(cmd => {
-						const name = "name" in cmd ? cmd.name : cmd.value;
-						const lowerName = name?.toLowerCase() ?? "";
-						const lowerDesc = cmd.description?.toLowerCase() ?? "";
-						// Score name matches higher than description matches
-						const nameScore = fuzzyMatch(lowerPrefix, lowerName) ? fuzzyScore(lowerPrefix, lowerName) : 0;
-						const descScore = fuzzyMatch(lowerPrefix, lowerDesc) ? fuzzyScore(lowerPrefix, lowerDesc) * 0.5 : 0;
-						const hint = "argumentHint" in cmd && cmd.argumentHint ? cmd.argumentHint : undefined;
-						const desc = cmd.description ?? "";
-						const fullDesc = hint ? (desc ? `${hint} — ${desc}` : hint) : desc;
-						return {
-							value: name,
-							label: "name" in cmd ? cmd.name : cmd.label,
-							score: Math.max(nameScore, descScore),
-							...(fullDesc && { description: fullDesc }),
-						};
-					})
-					.sort((a, b) => b.score - a.score)
-					.map(({ score: _, ...rest }) => rest);
-
-				if (matches.length === 0) return null;
-
-				return {
-					items: matches,
-					prefix: textBeforeCursor,
-				};
-			} else {
-				// Space found - complete command arguments
+			if (spaceIndex !== -1) {
 				const commandName = textBeforeCursor.slice(1, spaceIndex); // Command without "/"
 				const argumentText = textBeforeCursor.slice(spaceIndex + 1); // Text after space
 
@@ -333,6 +348,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 					prefix: argumentText,
 				};
 			}
+			return null;
 		}
 
 		// Check for file paths - triggered by Tab or if we detect a path pattern
@@ -363,6 +379,41 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		return null;
 	}
 
+	/**
+	 * Fuzzy-filter and score command/skill names against a lowercased prefix,
+	 * returning dropdown items sorted best-first. Name matches outrank
+	 * description matches. Shared by leading and inline slash completion and the
+	 * synchronous fast path so they never diverge.
+	 */
+	#matchCommandNames(commands: (SlashCommand | AutocompleteItem)[], lowerPrefix: string): AutocompleteItem[] {
+		return commands
+			.filter(cmd => {
+				const name = "name" in cmd ? cmd.name : cmd.value;
+				if (!name) return false;
+				if (fuzzyMatch(lowerPrefix, name.toLowerCase())) return true;
+				const desc = cmd.description?.toLowerCase();
+				return desc ? fuzzyMatch(lowerPrefix, desc) : false;
+			})
+			.map(cmd => {
+				const name = "name" in cmd ? cmd.name : cmd.value;
+				const lowerName = name?.toLowerCase() ?? "";
+				const lowerDesc = cmd.description?.toLowerCase() ?? "";
+				const nameScore = fuzzyMatch(lowerPrefix, lowerName) ? fuzzyScore(lowerPrefix, lowerName) : 0;
+				const descScore = fuzzyMatch(lowerPrefix, lowerDesc) ? fuzzyScore(lowerPrefix, lowerDesc) * 0.5 : 0;
+				const hint = "argumentHint" in cmd && cmd.argumentHint ? cmd.argumentHint : undefined;
+				const desc = cmd.description ?? "";
+				const fullDesc = hint ? (desc ? `${hint} — ${desc}` : hint) : desc;
+				return {
+					value: name,
+					label: "name" in cmd ? cmd.name : cmd.label,
+					score: Math.max(nameScore, descScore),
+					...(fullDesc && { description: fullDesc }),
+				} as AutocompleteItem & { score: number };
+			})
+			.sort((a, b) => b.score - a.score)
+			.map(({ score: _score, ...rest }) => rest);
+	}
+
 	applyCompletion(
 		lines: string[],
 		cursorLine: number,
@@ -374,9 +425,16 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
 		const afterCursor = currentLine.slice(cursorCol);
 
-		// Check if we're completing a slash command (prefix starts with "/" but NOT a file path)
-		// Slash commands are at the start of the line and don't contain path separators after the first /
-		const isSlashCommand = prefix.startsWith("/") && beforePrefix.trim() === "" && !prefix.slice(1).includes("/");
+		// Completing a slash command or inline skill reference: the prefix is a
+		// "/token" with no inner "/" and the candidate is a command name. File-path
+		// candidates carry a leading "/" in their value, so an absolute-path
+		// completion is never mistaken for a command. Works for the leading command
+		// and for inline references later in the line.
+		const isSlashCommand =
+			prefix.startsWith("/") &&
+			!prefix.slice(1).includes("/") &&
+			!prefix.includes(" ") &&
+			!item.value.startsWith("/");
 		if (isSlashCommand) {
 			// This is a command name completion
 			const newLine = `${beforePrefix}/${item.value} ${afterCursor}`;
@@ -835,36 +893,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		if (textBeforeCursor.length <= 1) return null; // Bare "/" alone, don't auto-complete
 		if (textBeforeCursor.includes(" ")) return null; // Only complete command name, not args
 
-		const prefix = textBeforeCursor.slice(1);
-		const lowerPrefix = prefix.toLowerCase();
-
-		const matches = this.#commands
-			.filter(cmd => {
-				const name = "name" in cmd ? cmd.name : cmd.value;
-				if (!name) return false;
-				if (fuzzyMatch(lowerPrefix, name.toLowerCase())) return true;
-				const desc = cmd.description?.toLowerCase();
-				return desc ? fuzzyMatch(lowerPrefix, desc) : false;
-			})
-			.map(cmd => {
-				const name = "name" in cmd ? cmd.name : cmd.value;
-				const lowerName = name?.toLowerCase() ?? "";
-				const lowerDesc = cmd.description?.toLowerCase() ?? "";
-				const nameScore = fuzzyMatch(lowerPrefix, lowerName) ? fuzzyScore(lowerPrefix, lowerName) : 0;
-				const descScore = fuzzyMatch(lowerPrefix, lowerDesc) ? fuzzyScore(lowerPrefix, lowerDesc) * 0.5 : 0;
-				const hint = "argumentHint" in cmd && cmd.argumentHint ? cmd.argumentHint : undefined;
-				const desc = cmd.description ?? "";
-				const fullDesc = hint ? (desc ? `${hint} — ${desc}` : hint) : desc;
-				return {
-					value: name,
-					label: "name" in cmd ? cmd.name : cmd.label,
-					score: Math.max(nameScore, descScore),
-					...(fullDesc && { description: fullDesc }),
-				} as AutocompleteItem & { score: number };
-			})
-			.sort((a, b) => b.score - a.score)
-			.map(({ score: _, ...rest }) => rest);
-
+		const lowerPrefix = textBeforeCursor.slice(1).toLowerCase();
+		const matches = this.#matchCommandNames(this.#commands, lowerPrefix);
 		if (matches.length === 0) return null;
 		return { items: matches, prefix: textBeforeCursor };
 	}

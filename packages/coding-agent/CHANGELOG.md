@@ -47,6 +47,10 @@
 
 - Fixed inline images rendering as a wall of empty PUA box glyphs with laggy scrolling on Kitty-protocol terminals that do not honor Unicode placeholders (most notably WezTerm and tmux/screen passthrough to a non-Kitty outer terminal). The 15.9 placeholder rollout enabled the `U=1`/U+10EEEE grid for every Kitty-protocol path; it now defaults on only for `kitty` and `ghostty`, with `PI_NO_KITTY_PLACEHOLDERS=1` as a hard opt-out and `PI_KITTY_PLACEHOLDERS=1` as opt-in for terminals (e.g. wezterm nightlies) that have since added support ([#1877](https://github.com/can1357/oh-my-pi/issues/1877)).
 
+### Added
+
+- Added support for referencing multiple skills in a single message. Typing `/` anywhere in the prompt — not only as the first token — now opens the skill/command autocomplete, recognized `/skill:<name>` references are highlighted as you type, and on send every referenced skill is loaded with your surrounding prose preserved as the instruction. Builtin control commands (e.g. `/model`, `/clear`) stay leading-only since they take over the whole turn. ([#1858](https://github.com/can1357/oh-my-pi/pull/1858) by [@ephraimduncan](https://github.com/ephraimduncan))
+
 ## [15.9.1] - 2026-06-04
 
 ### Added
