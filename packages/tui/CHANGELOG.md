@@ -6,6 +6,10 @@
 
 - Added a runtime DSR/CPR terminal probe (macOS / SSH / known macOS-terminal sessions) to auto-detect the Hangul Compatibility Jamo (U+3131..U+318E) display width instead of hard-coding it per platform. Fixes doubled/ghosted jamo during Korean IME composition on terminals (e.g. Ghostty) that render these characters at 2 cells. The probed width is pushed into the native width engine and triggers a re-render so already-painted content reflows.
 - Added `setHangulCompatibilityJamoWidth` / `getHangulCompatibilityJamoWidth` to set the jamo width profile (`"platform" | "unicode" | 1 | 2`); the profile is mirrored into the native `setHangulCompatJamoWidthOverride`.
+## [15.9.1] - 2026-06-04
+### Fixed
+
+- Fixed the OSC 11 appearance poll re-querying every 2s forever on terminals that support Mode 2031 but never change theme, whose repeated OSC 11/DA1 writes cleared the user's active text selection (breaking copy every 2 seconds). The poll now stops as soon as DECRQM confirms Mode 2031 support, since push notifications make polling redundant.
 
 ## [15.9.0] - 2026-06-04
 
