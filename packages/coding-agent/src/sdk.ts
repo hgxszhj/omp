@@ -78,6 +78,7 @@ import {
 	type ToolDefinition,
 	wrapRegisteredTools,
 } from "./extensibility/extensions";
+import { resolveFrequentSkillNames } from "./extensibility/skill-frequency";
 import {
 	loadSkills as loadSkillsInternal,
 	type Skill,
@@ -136,6 +137,7 @@ import {
 	type DiscoverableTool,
 	filterBySource,
 	formatDiscoverableToolServerSummary,
+	getDiscoverableSkill,
 	selectDiscoverableToolNamesByServer,
 	summarizeDiscoverableTools,
 } from "./tool-discovery/tool-index";
@@ -1148,6 +1150,47 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		skillWarnings = discovered.warnings;
 	}
 
+	// Freeze the frequent skill set at SDK-init scope. This is captured by the
+	// rebuildSystemPrompt closure and passed into AgentSession — same frozen set
+	// for every rebuild ensures byte-identical <skills> prefix → prompt cache stable.
+	const frequentSkillNames: ReadonlySet<string> | null =
+		!options.parentTaskPrefix && skillsSettings?.redactDescriptions
+			? resolveFrequentSkillNames(
+					settings.getStorage(),
+					skills,
+					{
+						frequentCount: skillsSettings.frequentSkillCount ?? 20,
+						alwaysInclude: skillsSettings.alwaysInclude ?? [],
+					},
+					Math.floor(Date.now() / 1000),
+				)
+			: null;
+
+	// Gate the deferred set on read-tool presence, mirroring system-prompt.ts
+	// (`hasRead = tools?.has("read")` → `allVisibleSkills`). Without `read` the
+	// model cannot fetch skill content, so advertising skill:// read URLs via
+	// search_tool_bm25 surfaces tools it can never invoke (ARCH-02).
+	//
+	// The two sites use different tool-name sources but stay equivalent: the
+	// prompt checks the live `tools` Map, while here the registry does not exist
+	// yet (built below), so we mirror the `hasEditTool` getter and check the
+	// requested set. `read` is an essential tool (loadMode "essential"), so it is
+	// present in the Map iff it is requested at init and cannot toggle across
+	// rebuilds — the init-time boolean can never diverge from the per-rebuild
+	// `tools.has("read")`. Undefined `toolNames` means "all defaults" (includes
+	// `read`), so the default-true branch is load-bearing.
+	const requestedToolNamesForSkillGate = options.toolNames
+		? [...new Set(options.toolNames.map(name => name.toLowerCase()))]
+		: undefined;
+	const hasRead = !requestedToolNamesForSkillGate || requestedToolNamesForSkillGate.includes("read");
+
+	// Single owner of the deferred-skill partition. Consumers receive the
+	// pre-computed result — neither rebuildSystemPrompt nor AgentSession re-derive it.
+	const deferredSkillEntries: DiscoverableTool[] =
+		frequentSkillNames && hasRead
+			? skills.filter(s => !s.hide && !frequentSkillNames.has(s.name)).map(s => getDiscoverableSkill(s))
+			: [];
+
 	// Discover rules and bucket them in one pass to avoid repeated scans over large rule sets.
 	const { ttsrManager, rulebookRules, alwaysApplyRules } = await logger.time("discoverTtsrRules", async () => {
 		const ttsrSettings = settings.getGroup("ttsr");
@@ -1318,6 +1361,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			activateDiscoveredMCPTools: toolNames => session.activateDiscoveredMCPTools(toolNames),
 			// Generic tool discovery (unified — covers built-in + MCP + extension)
 			isToolDiscoveryEnabled: () => session.isToolDiscoveryEnabled(),
+			isSkillDiscoveryEnabled: () => session.isSkillDiscoveryEnabled?.() ?? false,
 			getDiscoverableTools: filter => session.getDiscoverableTools(filter),
 			getDiscoverableToolSearchIndex: () => session.getDiscoverableToolSearchIndex(),
 			getSelectedDiscoveredToolNames: () => session.getSelectedDiscoveredToolNames(),
@@ -1693,7 +1737,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			settings,
 			countToolsForAutoDiscovery(toolRegistry.keys()),
 		);
-		if (effectiveDiscoveryMode !== "off" && !toolRegistry.has("search_tool_bm25")) {
+		if (
+			(effectiveDiscoveryMode !== "off" || settings.get("skills.redactDescriptions")) &&
+			!toolRegistry.has("search_tool_bm25")
+		) {
 			const searchTool: Tool = new SearchToolBm25Tool(toolSession);
 			toolRegistry.set(
 				searchTool.name,
@@ -1742,7 +1789,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 							{ source: "builtin" },
 						)
 					: [];
-			const discoverableToolsForDesc: DiscoverableTool[] = [...discoverableBuiltinTools, ...discoverableMCPTools];
+			const discoverableToolsForDesc: DiscoverableTool[] = [
+				...discoverableBuiltinTools,
+				...discoverableMCPTools,
+				...deferredSkillEntries,
+			];
 			const discoverableToolSummary = summarizeDiscoverableTools(discoverableToolsForDesc);
 			const hasDiscoverableTools =
 				mcpDiscoveryEnabled && toolNames.includes("search_tool_bm25") && discoverableToolsForDesc.length > 0;
@@ -1779,6 +1830,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				rules: rulebookRules,
 				alwaysApplyRules,
 				skillsSettings: settings.getGroup("skills"),
+				frequentSkillNames,
 				appendSystemPrompt: appendPrompt,
 				repeatToolDescriptions,
 				intentField,
@@ -2132,6 +2184,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			skills,
 			skillWarnings,
 			skillsSettings: settings.getGroup("skills"),
+			frequentSkillNames,
+			deferredSkillEntries,
 			modelRegistry,
 			toolRegistry,
 			transformContext,

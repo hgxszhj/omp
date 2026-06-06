@@ -339,6 +339,8 @@ export interface BuildSystemPromptOptions {
 	repeatToolDescriptions?: boolean;
 	/** Skills settings for discovery. */
 	skillsSettings?: SkillsSettings;
+	/** Frozen set of skill names to show inline; others get a pointer. Null = no redaction. */
+	frequentSkillNames?: ReadonlySet<string> | null;
 	/** Working directory. Default: getProjectDir() */
 	cwd?: string;
 	/** Pre-loaded context files (skips discovery if provided). */
@@ -385,6 +387,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		appendSystemPrompt,
 		repeatToolDescriptions = false,
 		skillsSettings,
+		frequentSkillNames,
 		toolNames: providedToolNames,
 		cwd,
 		contextFiles: providedContextFiles,
@@ -541,7 +544,21 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 	// - require the `read` tool so the model can actually fetch skill content;
 	// - drop skills with frontmatter `hide: true` (still loadable via skill:// and /skill:<name>).
 	const hasRead = tools?.has("read");
-	const filteredSkills = hasRead ? skills.filter(skill => skill.hide !== true) : [];
+	const allVisibleSkills = hasRead ? skills.filter(skill => skill.hide !== true) : [];
+
+	// Redaction keeps every visible skill's name but blanks the description of
+	// any skill not in the frequent set. Names are ~5 tokens each and make
+	// `skill://<name>` reads directly inferable; descriptions are deferred to
+	// BM25 search. frequentSkillNames! is load-bearing: TS cannot narrow the
+	// non-null check through the separate redactionActive const.
+	const redactionActive =
+		!!skillsSettings?.redactDescriptions && frequentSkillNames != null && allVisibleSkills.length > 0;
+	const renderedSkills = allVisibleSkills.map(s => ({
+		name: s.name,
+		description: redactionActive && !frequentSkillNames!.has(s.name) ? undefined : s.description,
+	}));
+	const deferredSkillCount = renderedSkills.reduce((n, s) => n + (s.description === undefined ? 1 : 0), 0);
+	const showSkillsBlock = renderedSkills.length > 0;
 
 	const effectiveSystemPromptCustomization = dedupePromptSource(systemPromptCustomization, [
 		resolvedCustomPrompt,
@@ -563,7 +580,10 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		contextFiles,
 		agentsMdSearch: { files: agentsMdFiles },
 		workspaceTree,
-		skills: filteredSkills,
+		skills: renderedSkills,
+		skillsRedacted: deferredSkillCount > 0,
+		deferredSkillCount,
+		showSkillsBlock,
 		rules: rules ?? [],
 		alwaysApplyRules: injectedAlwaysApplyRules,
 		date,
