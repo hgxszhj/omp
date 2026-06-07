@@ -28,6 +28,7 @@ import { processFileArguments } from "./cli/file-processor";
 import { buildInitialMessage } from "./cli/initial-message";
 import { runListModelsCommand } from "./cli/list-models";
 import { selectSession } from "./cli/session-picker";
+import { createWorktree } from "./cli/worktree-create";
 import { findConfigFile } from "./config";
 import { ModelRegistry, ModelsConfigFile } from "./config/model-registry";
 import { resolveCliModel, resolveModelRoleValue, resolveModelScope, type ScopedModel } from "./config/model-resolver";
@@ -794,9 +795,41 @@ export async function runRootCommand(
 		process.exit(0);
 	}
 
+	// Reject invocations that the parsed args alone prove invalid before any
+	// side-effecting startup work, so a bad command never leaves state behind.
 	if ((parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui") && parsedArgs.fileArgs.length > 0) {
 		process.stderr.write(`${chalk.red("Error: @file arguments are not supported in RPC mode")}\n`);
 		process.exit(1);
+	}
+
+	// `--worktree` / `-w`: run this session inside an isolated workspace using the
+	// user's configured isolation backend — the same `task.isolation.mode` PAL
+	// primitive subagent tasks use — and enter it before any settings, plugin, or
+	// session work so everything downstream is scoped to it. Placed after the
+	// early-exit flags and the cheap input validation above (version/list-models/
+	// export, RPC `@file`) so an invalid invocation never materialises a workspace.
+	if (parsedArgs.worktree !== undefined) {
+		const baseCwd = getProjectDir();
+		// Settings carry the chosen backend. Settings.init is memoised, so the
+		// init later in startup reuses this instance (re-scoped to the workspace).
+		const startupSettings =
+			deps.settings ?? (await logger.time("settings:init:worktree", Settings.init, { cwd: baseCwd }));
+		try {
+			const worktree = await logger.time(
+				"createWorktree",
+				createWorktree,
+				baseCwd,
+				parsedArgs.worktree,
+				startupSettings.get("task.isolation.mode"),
+			);
+			setProjectDir(worktree.workspacePath);
+			// Re-scope project settings (.omp/.claude config) to the workspace copy.
+			await startupSettings.reloadForCwd(getProjectDir());
+		} catch (error: unknown) {
+			const message = error instanceof Error ? error.message : "Failed to create worktree";
+			process.stderr.write(`${chalk.red(`Error: ${message}`)}\n`);
+			process.exit(1);
+		}
 	}
 
 	// Kick off plugin-root preload in parallel with the remaining startup work.
