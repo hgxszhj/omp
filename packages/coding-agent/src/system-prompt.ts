@@ -3,12 +3,15 @@
  */
 
 import * as os from "node:os";
+import * as path from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { $env, getGpuCachePath, getProjectDir, hasFsCode, isEnoent, logger, prompt } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
 import { contextFileCapability } from "./capability/context-file";
+import { findRepoRoot } from "./capability/fs";
+import { resolveAtRefs } from "./capability/resolve-at-refs";
 import { systemPromptCapability } from "./capability/system-prompt";
-import type { SkillsSettings } from "./config/settings";
+import { isSettingsInitialized, type Settings, type SkillsSettings, settings } from "./config/settings";
 import { type ContextFile, loadCapability, type SystemPrompt as SystemPromptFile } from "./discovery";
 import { loadSkills, type Skill } from "./extensibility/skills";
 import { hasObsidian } from "./internal-urls/vault-protocol";
@@ -228,6 +231,10 @@ export async function resolvePromptInput(input: string | undefined, description:
 export interface LoadContextFilesOptions {
 	/** Working directory to start walking up from. Default: getProjectDir() */
 	cwd?: string;
+	/** Whether to resolve @-file references in context file content. Default: settings, then true. */
+	resolveAtRefs?: boolean;
+	/** Active settings instance. Used by SDK/embedder sessions with isolated settings. */
+	settings?: Pick<Settings, "get">;
 }
 
 function dedupeExactContextFiles(
@@ -242,6 +249,26 @@ function dedupeExactContextFiles(
 	return contextFiles.filter((file, index) => lastIndexByContent.get(file.content) === index);
 }
 
+function shouldResolveContextAtRefs(
+	option: boolean | undefined,
+	activeSettings: Pick<Settings, "get"> | undefined,
+): boolean {
+	if (option !== undefined) return option;
+	if (activeSettings) return activeSettings.get("contextFiles.resolveAtRefs") ?? true;
+	if (!isSettingsInitialized()) return true;
+	return settings.get("contextFiles.resolveAtRefs") ?? true;
+}
+
+function projectContextRootFromDepth(cwd: string, depth: number | undefined): string {
+	let root = path.resolve(cwd);
+	for (let remaining = Math.max(0, depth ?? 0); remaining > 0; remaining--) {
+		const parent = path.dirname(root);
+		if (parent === root) break;
+		root = parent;
+	}
+	return root;
+}
+
 /**
  * Load all project context files using the capability API.
  * Returns {path, content, depth} entries for all discovered context files.
@@ -251,16 +278,22 @@ export async function loadProjectContextFiles(
 	options: LoadContextFilesOptions = {},
 ): Promise<Array<{ path: string; content: string; depth?: number }>> {
 	const resolvedCwd = options.cwd ?? getProjectDir();
+	const repoRoot = await findRepoRoot(resolvedCwd);
 
 	const result = await loadCapability(contextFileCapability.id, { cwd: resolvedCwd });
 
 	// Convert ContextFile items and preserve depth info
 	const files = result.items.map(item => {
 		const contextFile = item as ContextFile;
+		const rootDir =
+			contextFile.level === "project"
+				? (repoRoot ?? projectContextRootFromDepth(resolvedCwd, contextFile.depth))
+				: undefined;
 		return {
 			path: contextFile.path,
 			content: contextFile.content,
 			depth: contextFile.depth,
+			rootDir,
 		};
 	});
 
@@ -271,8 +304,11 @@ export async function loadProjectContextFiles(
 		const depthB = b.depth ?? -1;
 		return depthB - depthA;
 	});
-
-	return dedupeExactContextFiles(files);
+	const shouldResolveAtRefs = shouldResolveContextAtRefs(options.resolveAtRefs, options.settings);
+	const resolved = shouldResolveAtRefs
+		? await resolveAtRefs(files)
+		: files.map(({ rootDir: _rootDir, ...file }) => file);
+	return dedupeExactContextFiles(resolved);
 }
 
 /**
@@ -365,6 +401,8 @@ export interface BuildSystemPromptOptions {
 	memoryRootEnabled?: boolean;
 	/** Active model identifier (e.g. "anthropic/claude-opus-4") surfaced to the agent. */
 	model?: string;
+	/** Active settings instance. Used when loading context files without preloaded context. */
+	settings?: Pick<Settings, "get">;
 }
 
 /** Result of building provider-facing system prompt messages. */
@@ -399,6 +437,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		workspaceTree: providedWorkspaceTree,
 		memoryRootEnabled = false,
 		model,
+		settings: activeSettings,
 	} = options;
 	const resolvedCwd = cwd ?? getProjectDir();
 
@@ -450,7 +489,10 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 	});
 	const contextFilesPromise = providedContextFiles
 		? Promise.resolve(providedContextFiles)
-		: logger.time("loadProjectContextFiles", loadProjectContextFiles, { cwd: resolvedCwd });
+		: logger.time("loadProjectContextFiles", loadProjectContextFiles, {
+				cwd: resolvedCwd,
+				settings: activeSettings,
+			});
 	const workspaceTreePromise =
 		providedWorkspaceTree !== undefined
 			? Promise.resolve(providedWorkspaceTree)
