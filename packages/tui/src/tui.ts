@@ -2799,7 +2799,7 @@ export class TUI extends Container {
 		this.#visibleOverlayComponentsThisRender = visibleOverlayComponents;
 		let lines = visibleOverlayComponents.length > 0 ? this.#compositeOverlays(baseLines, width, height) : baseLines;
 		const cursorPos = this.#extractCursorPosition(lines, height);
-		lines = this.#prepareLines(lines, width, true);
+		lines = this.#prepareLines(lines, contentWidth, true);
 		const imageTransmits = this.#imageBudget.takeTransmits();
 		if (imageTransmits.length > 0) {
 			let transmitBuffer = "";
@@ -2918,15 +2918,14 @@ export class TUI extends Container {
 		const travelSlots = totalSlots - thumbSlots;
 		const thumbStart = maxTop === 0 ? 0 : Math.round((this.#appViewportScrollTop / maxTop) * travelSlots);
 		const thumbEnd = thumbStart + thumbSlots;
+		const contentWidth = Math.max(0, width - 1);
 		for (let row = 0; row < scrollHeight; row++) {
-			const glyph = this.#appViewportScrollbarGlyph(row, slotsPerRow, thumbStart, thumbEnd);
-			if (glyph === APP_VIEWPORT_SCROLLBAR_BLANK) continue;
 			const line = lines[row] ?? "";
 			if (TERMINAL.isImageLine(line)) continue;
-			const lineWidth = visibleWidth(line);
-			if (lineWidth >= width) continue;
-			const pad = " ".repeat(Math.max(0, width - 1 - lineWidth));
-			lines[row] = `${line}${pad}${LINE_TERMINATOR}${glyph}`;
+			const content = sliceByColumn(line, 0, contentWidth, true);
+			const pad = " ".repeat(Math.max(0, contentWidth - visibleWidth(content)));
+			const glyph = this.#appViewportScrollbarGlyph(row, slotsPerRow, thumbStart, thumbEnd);
+			lines[row] = `${content}${pad}${LINE_TERMINATOR}${glyph}`;
 		}
 	}
 
