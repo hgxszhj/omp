@@ -149,6 +149,7 @@ export class StatusLineComponent implements Component {
 	#onBranchChange: (() => void) | null = null;
 	#autoCompactEnabled: boolean = true;
 	#hookStatuses: Map<string, string> = new Map();
+	#extensionSegments: Map<string, { text: string; side: "left" | "right"; order: number }> = new Map();
 	#subagentCount: number = 0;
 	#sessionStartTime: number = Date.now();
 	#planModeStatus: { enabled: boolean; paused: boolean } | null = null;
@@ -235,6 +236,14 @@ export class StatusLineComponent implements Component {
 			this.#hookStatuses.delete(key);
 		} else {
 			this.#hookStatuses.set(key, text);
+		}
+	}
+
+	setExtensionSegment(key: string, text: string | undefined, side: "left" | "right" = "left", order = 0): void {
+		if (text === undefined) {
+			this.#extensionSegments.delete(key);
+		} else {
+			this.#extensionSegments.set(key, { text, side, order });
 		}
 	}
 
@@ -642,7 +651,7 @@ export class StatusLineComponent implements Component {
 
 		// Collect visible segment contents
 		const leftParts: string[] = [];
-		const leftSegIds: StatusLineSegmentId[] = [];
+		const leftSegIds: (StatusLineSegmentId | "__ext")[] = [];
 		for (const segId of effectiveSettings.leftSegments) {
 			const rendered = renderSegment(segId, ctx);
 			if (rendered.visible && rendered.content) {
@@ -652,10 +661,12 @@ export class StatusLineComponent implements Component {
 		}
 
 		const rightParts: string[] = [];
+		const rightSegIds: (StatusLineSegmentId | "__ext" | "__job")[] = [];
 		for (const segId of effectiveSettings.rightSegments) {
 			const rendered = renderSegment(segId, ctx);
 			if (rendered.visible && rendered.content) {
 				rightParts.push(rendered.content);
+				rightSegIds.push(segId);
 			}
 		}
 
@@ -664,6 +675,23 @@ export class StatusLineComponent implements Component {
 			const icon = theme.icon.agents ? `${theme.icon.agents} ` : "";
 			const label = `${formatCount("job", runningBackgroundJobs)} running`;
 			rightParts.push(theme.fg("statusLineSubagents", `${icon}${label}`));
+			rightSegIds.push("__job");
+		}
+
+		if (this.#extensionSegments.size > 0) {
+			for (const [, segment] of [...this.#extensionSegments.entries()].sort(([aKey, a], [bKey, b]) =>
+				a.order !== b.order ? a.order - b.order : aKey < bKey ? -1 : aKey > bKey ? 1 : 0,
+			)) {
+				const content = sanitizeStatusText(segment.text);
+				if (!content) continue;
+				if (segment.side === "right") {
+					rightParts.push(content);
+					rightSegIds.push("__ext");
+				} else {
+					leftParts.push(content);
+					leftSegIds.push("__ext");
+				}
+			}
 		}
 		const topFillWidth = Math.max(0, width);
 		const left = [...leftParts];
@@ -686,6 +714,37 @@ export class StatusLineComponent implements Component {
 		const totalWidth = () => leftWidth + rightWidth + (left.length > 0 && right.length > 0 ? 1 : 0);
 
 		if (topFillWidth > 0) {
+			// Per the setStatusSegment contract, extension segments are shed before
+			// any built-in segment regardless of side. Drop them (last appended /
+			// highest order first, right side first) until the line fits or none remain.
+			const dropLastExt = (
+				parts: string[],
+				ids: string[],
+				capWidth: number,
+				sepWidth: number,
+			): number | undefined => {
+				for (let i = parts.length - 1; i >= 0; i--) {
+					if (ids[i] === "__ext") {
+						parts.splice(i, 1);
+						ids.splice(i, 1);
+						return groupWidth(parts, capWidth, sepWidth);
+					}
+				}
+				return undefined;
+			};
+			while (totalWidth() > topFillWidth) {
+				const newRightWidth = dropLastExt(right, rightSegIds, rightCapWidth, rightSepWidth);
+				if (newRightWidth !== undefined) {
+					rightWidth = newRightWidth;
+					continue;
+				}
+				const newLeftWidth = dropLastExt(left, leftSegIds, leftCapWidth, leftSepWidth);
+				if (newLeftWidth !== undefined) {
+					leftWidth = newLeftWidth;
+					continue;
+				}
+				break;
+			}
 			while (totalWidth() > topFillWidth && right.length > 0) {
 				right.pop();
 				rightWidth = groupWidth(right, rightCapWidth, rightSepWidth);
