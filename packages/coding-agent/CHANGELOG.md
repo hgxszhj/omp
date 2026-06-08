@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added command-glob `tools.approval.bash` policies so users can allow, prompt, or deny specific bash command shapes while evaluating the execution-time command after `cd ... &&` extraction and safe bash fixups, preventing deny/prompt rules from being bypassed by wrapped commands.
+
 ## [15.10.5] - 2026-06-08
 
 ### Added

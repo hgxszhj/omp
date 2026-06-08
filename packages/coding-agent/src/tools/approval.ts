@@ -2,17 +2,21 @@
  * Tool approval resolution.
  *
  * Approval policy is declared by each tool. This module only knows how to:
- * - normalize user `tools.approval.<tool>: allow | deny | prompt` overrides,
+ * - normalize user `tools.approval.<tool>: allow | deny | prompt` overrides and bash command-glob maps,
  * - compare a tool capability tier against the active approval mode,
  * - format the generic approval prompt body.
  */
 import type { AgentTool, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
+import { getBashPolicyCommands } from "./bash-command-normalization";
 
 export type { ToolApproval, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
 
 export type ApprovalPolicy = "allow" | "deny" | "prompt";
 export type ApprovalMode = "always-ask" | "write" | "yolo";
 
+export interface ApprovalOptions {
+	bashStripTrailingHeadTail?: boolean;
+}
 type ApprovalSubject = Pick<AgentTool, "name" | "approval" | "formatApprovalDetails">;
 
 export interface ResolvedApproval {
@@ -20,6 +24,7 @@ export interface ResolvedApproval {
 	tier: ToolTier;
 	reason?: string;
 	override: boolean;
+	matchedPattern?: string;
 }
 
 const POLICY_VALUES: ReadonlySet<ApprovalPolicy> = new Set(["allow", "deny", "prompt"]);
@@ -44,6 +49,82 @@ function normalizePolicy(value: unknown): ApprovalPolicy | undefined {
 	if (typeof value !== "string") return undefined;
 	const lowered = value.trim().toLowerCase();
 	return POLICY_VALUES.has(lowered as ApprovalPolicy) ? (lowered as ApprovalPolicy) : undefined;
+}
+
+function escapeRegExpChar(char: string): string {
+	return /[\\^$+?.()|[\]{}]/.test(char) ? `\\${char}` : char;
+}
+
+const globMatcherCache = new Map<string, RegExp>();
+
+function getGlobMatcher(pattern: string): RegExp {
+	let matcher = globMatcherCache.get(pattern);
+	if (matcher) {
+		return matcher;
+	}
+
+	let source = "^";
+	for (const char of pattern) {
+		if (char === "*") {
+			source += "[\\s\\S]*";
+		} else if (char === "?") {
+			source += "[\\s\\S]";
+		} else {
+			source += escapeRegExpChar(char);
+		}
+	}
+	source += "$";
+	matcher = new RegExp(source);
+	globMatcherCache.set(pattern, matcher);
+	return matcher;
+}
+
+function globMatches(pattern: string, value: string): boolean {
+	return getGlobMatcher(pattern).test(value);
+}
+
+function getBashCommands(args: unknown, options: ApprovalOptions): readonly string[] {
+	if (!args || typeof args !== "object") return [""];
+	const record = args as Record<string, unknown>;
+	const command = record.command;
+	const cwd = record.cwd;
+	return getBashPolicyCommands(
+		{
+			command: typeof command === "string" ? command : "",
+			cwd: typeof cwd === "string" ? cwd : undefined,
+		},
+		{ stripTrailingHeadTail: options.bashStripTrailingHeadTail },
+	);
+}
+interface UserPolicyResult {
+	policy: ApprovalPolicy;
+	pattern?: string;
+}
+
+function resolveUserPolicy(
+	tool: ApprovalSubject,
+	args: unknown,
+	value: unknown,
+	options: ApprovalOptions,
+): UserPolicyResult | undefined {
+	const policy = normalizePolicy(value);
+	if (policy || tool.name !== "bash" || !value || typeof value !== "object" || Array.isArray(value)) {
+		return policy ? { policy } : undefined;
+	}
+
+	let matched: UserPolicyResult | undefined;
+	const commands = getBashCommands(args, options);
+	for (const command of commands) {
+		let commandMatch: UserPolicyResult | undefined;
+		for (const [pattern, candidate] of Object.entries(value as Record<string, unknown>)) {
+			const patternPolicy = normalizePolicy(candidate);
+			if (patternPolicy && globMatches(pattern, command)) {
+				commandMatch = { policy: patternPolicy, pattern };
+			}
+		}
+		matched = commandMatch ?? matched;
+	}
+	return matched;
 }
 
 function isToolTier(value: unknown): value is ToolTier {
@@ -95,17 +176,33 @@ export function resolveApproval(
 	args: unknown,
 	mode: ApprovalMode,
 	userConfig: Record<string, unknown> = {},
+	options: ApprovalOptions = {},
 ): ResolvedApproval {
 	const decision = getToolDecision(tool, args);
-	const userPolicy = Object.hasOwn(userConfig, tool.name) ? normalizePolicy(userConfig[tool.name]) : undefined;
+	const userResult = Object.hasOwn(userConfig, tool.name)
+		? resolveUserPolicy(tool, args, userConfig[tool.name], options)
+		: undefined;
+	const userPolicy = userResult?.policy;
+	const matchedPattern = userResult?.pattern;
+	const hasMatchedPattern = matchedPattern !== undefined;
 
 	if (mode === "yolo") {
-		return { policy: userPolicy ?? "allow", tier: decision.tier, override: false };
+		return {
+			policy: userPolicy ?? "allow",
+			tier: decision.tier,
+			override: false,
+			...(hasMatchedPattern ? { matchedPattern } : {}),
+		};
 	}
 
 	if (decision.override) {
 		if (userPolicy === "deny") {
-			return { policy: "deny", tier: decision.tier, override: true };
+			return {
+				policy: "deny",
+				tier: decision.tier,
+				override: true,
+				...(hasMatchedPattern ? { matchedPattern } : {}),
+			};
 		}
 		return {
 			policy: "prompt",
@@ -116,7 +213,12 @@ export function resolveApproval(
 	}
 
 	if (userPolicy) {
-		return { policy: userPolicy, tier: decision.tier, override: false };
+		return {
+			policy: userPolicy,
+			tier: decision.tier,
+			override: false,
+			...(hasMatchedPattern ? { matchedPattern } : {}),
+		};
 	}
 
 	if (modeApprovesTier(mode, decision.tier)) {
@@ -142,14 +244,16 @@ export function requiresApproval(
 	args: unknown,
 	mode: ApprovalMode,
 	userConfig: Record<string, unknown> = {},
+	options: ApprovalOptions = {},
 ): { required: boolean; reason?: string } {
-	const { policy, reason } = resolveApproval(tool, args, mode, userConfig);
+	const { policy, reason, matchedPattern } = resolveApproval(tool, args, mode, userConfig, options);
 
 	if (policy === "deny") {
-		throw new Error(
-			`Tool "${tool.name}" is blocked by user policy.\n` +
-				`To allow: remove "tools.approval.${tool.name}: deny" from config.`,
-		);
+		const fix =
+			matchedPattern !== undefined
+				? `To allow: remove or update the matching pattern in "tools.approval.${tool.name}" config.`
+				: `To allow: remove "tools.approval.${tool.name}: deny" from config.`;
+		throw new Error(`Tool "${tool.name}" is blocked by user policy.\n${fix}`);
 	}
 
 	if (policy === "prompt") return { required: true, reason };
