@@ -258,6 +258,79 @@ function applyFireworksDeepSeekReasoningShape(models: readonly Model[]): Model[]
 	});
 }
 
+const BYTEPLUS_CODING_PLAN_BASE_URL = "https://ark.ap-southeast.bytepluses.com/api/coding/v3";
+const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
+	id: string;
+	name: string;
+	reasoning: boolean;
+	contextWindow?: number;
+	maxTokens?: number;
+}> = [
+	{ id: "ark-code-latest", name: "Ark Code Latest", reasoning: true },
+	{
+		id: "bytedance-seed-code",
+		name: "ByteDance Seed Code",
+		reasoning: false,
+		contextWindow: 262_144,
+		maxTokens: 32_768,
+	},
+	{ id: "deepseek-v3.2", name: "DeepSeek V3.2", reasoning: true, contextWindow: 128_000, maxTokens: 32_000 },
+	{
+		id: "dola-seed-2.0-code",
+		name: "Dola Seed 2.0 Code",
+		reasoning: true,
+		contextWindow: 262_144,
+		maxTokens: 131_072,
+	},
+	{
+		id: "dola-seed-2.0-lite",
+		name: "Dola Seed 2.0 Lite",
+		reasoning: true,
+		contextWindow: 262_144,
+		maxTokens: 131_072,
+	},
+	{ id: "dola-seed-2.0-pro", name: "Dola Seed 2.0 Pro", reasoning: true, contextWindow: 262_144, maxTokens: 131_072 },
+	{ id: "glm-4.7", name: "GLM 4.7", reasoning: true, contextWindow: 204_800, maxTokens: 131_072 },
+	{ id: "glm-5.1", name: "GLM 5.1", reasoning: true, contextWindow: 204_800, maxTokens: 131_072 },
+	{ id: "gpt-oss-120b", name: "GPT OSS 120B", reasoning: true, contextWindow: 131_072, maxTokens: 32_768 },
+	{ id: "kimi-k2.5", name: "Kimi K2.5", reasoning: true, contextWindow: 262_144, maxTokens: 32_768 },
+];
+
+function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
+	return BYTEPLUS_CODING_PLAN_MODELS.map(model => ({
+		id: model.id,
+		name: model.name,
+		api: "openai-completions",
+		provider: "byteplus-coding-plan",
+		baseUrl: BYTEPLUS_CODING_PLAN_BASE_URL,
+		reasoning: model.reasoning,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: model.contextWindow ?? UNK_CONTEXT_WINDOW,
+		maxTokens: model.maxTokens ?? UNK_MAX_TOKENS,
+		compat: {
+			supportsStore: false,
+			supportsDeveloperRole: false,
+		},
+	}));
+}
+
+function applyBytePlusCodingPlanCuratedLimits(models: readonly Model[]): Model[] {
+	return models.map(model => {
+		if (model.provider !== "byteplus-coding-plan") {
+			return model;
+		}
+		const reference = BYTEPLUS_CODING_PLAN_MODELS.find(item => item.id === model.id);
+		if (!reference || (reference.contextWindow === undefined && reference.maxTokens === undefined)) {
+			return model;
+		}
+		return {
+			...model,
+			contextWindow: reference.contextWindow ?? model.contextWindow,
+			maxTokens: reference.maxTokens ?? model.maxTokens,
+		};
+	});
+}
 const ANTIGRAVITY_ENDPOINT = "https://daily-cloudcode-pa.sandbox.googleapis.com";
 
 async function getOAuthAccessFromStorage(provider: OAuthProvider): Promise<OAuthAccess | null> {
@@ -389,6 +462,7 @@ async function generateModels() {
 	// Mythos 5). Deduped behind upstream entries; metadata is pinned in
 	// applyAnthropicCatalogPolicy.
 	allModels.push(...ANTHROPIC_CURATED_FALLBACK_MODELS);
+	allModels.push(...buildBytePlusCodingPlanStaticSeed());
 
 	const specialDiscoverySources = [
 		{ label: "Antigravity", fetch: fetchAntigravityModels },
@@ -435,7 +509,7 @@ async function generateModels() {
 		}
 	}
 
-	allModels = applyGlobalModelsDevFallback(allModels, modelsDevModels);
+	allModels = applyBytePlusCodingPlanCuratedLimits(applyGlobalModelsDevFallback(allModels, modelsDevModels));
 	allModels = applyPremiumMultiplierOverrides(allModels);
 	allModels = applyCodexPricingFallback(allModels);
 	allModels = applyFireworksKimiMaxTokensCap(allModels);

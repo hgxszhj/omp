@@ -1046,6 +1046,44 @@ const ZHIPU_REASONING_MODELS: Readonly<Record<string, true>> = {
 const ZHIPU_VISION_PATTERN = /^glm-[45](?:\.\d+)?v(?:-|$)/;
 
 // ---------------------------------------------------------------------------
+// 6.8 BytePlus Coding Plan
+// ---------------------------------------------------------------------------
+
+export interface BytePlusCodingPlanModelManagerConfig {
+	apiKey?: string;
+	baseUrl?: string;
+}
+
+export function byteplusCodingPlanModelManagerOptions(
+	config?: BytePlusCodingPlanModelManagerConfig,
+): ModelManagerOptions<"openai-completions"> {
+	const apiKey = config?.apiKey;
+	const baseUrl = config?.baseUrl ?? "https://ark.ap-southeast.bytepluses.com/api/coding/v3";
+	const references = createBundledReferenceMap<"openai-completions">("byteplus-coding-plan");
+	return {
+		providerId: "byteplus-coding-plan",
+		fetchDynamicModels: () =>
+			fetchOpenAICompatibleModels({
+				api: "openai-completions",
+				provider: "byteplus-coding-plan",
+				baseUrl,
+				apiKey,
+				mapModel: (entry, defaults) => {
+					const reference = references.get(defaults.id);
+					return {
+						...mapWithBundledReference(entry, defaults, reference),
+						compat: {
+							...reference?.compat,
+							supportsStore: false,
+							supportsDeveloperRole: false,
+						},
+					};
+				},
+			}),
+	};
+}
+
+// ---------------------------------------------------------------------------
 // 7.5 Fireworks
 // ---------------------------------------------------------------------------
 
@@ -2960,6 +2998,18 @@ const MODELS_DEV_PROVIDER_DESCRIPTORS_CODING_PLANS: readonly ModelsDevProviderDe
 			allowsSyntheticReasoningContentForToolCalls: false,
 		},
 	}),
+	// --- BytePlus Coding Plan ---
+	openAiCompletionsDescriptor(
+		"byteplus",
+		"byteplus-coding-plan",
+		"https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+		{
+			compat: {
+				supportsStore: false,
+				supportsDeveloperRole: false,
+			},
+		},
+	),
 	// --- MiniMax Coding Plan ---
 	openAiCompletionsDescriptor("minimax-coding-plan", "minimax-code", "https://api.minimax.io/v1", {
 		compat: {
