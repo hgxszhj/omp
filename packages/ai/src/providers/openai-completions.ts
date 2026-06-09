@@ -264,7 +264,9 @@ type OpenAICompletionsParams = OpenAI.Chat.Completions.ChatCompletionCreateParam
 	repetition_penalty?: number;
 	thinking?: { type: "enabled" | "disabled"; keep?: "all" };
 	enable_thinking?: boolean;
-	chat_template_kwargs?: { enable_thinking: boolean };
+	thinking_token_budget?: number;
+	thinking_budget?: number;
+	chat_template_kwargs?: { enable_thinking: boolean; preserve_thinking?: boolean };
 	reasoning?: { effort?: string } | { enabled: false };
 	provider?: OpenAICompat["openRouterRouting"];
 	providerOptions?: { gateway?: { only?: string[]; order?: string[] } };
@@ -1163,6 +1165,29 @@ async function createClient(
 	};
 }
 
+/**
+ * Apply thinking budget from `thinkingBudgets` when a budget is configured for
+ * the current reasoning effort. Uses `thinking_budget` for Qwen-compatible
+ * backends (Cloud, DashScope, proxied) and `thinking_token_budget` for vLLM.
+ */
+function applyThinkingBudget(
+	params: OpenAICompletionsParams,
+	options: OpenAICompletionsOptions | undefined,
+	thinkingFormat: string,
+): void {
+	const effort = options?.reasoning;
+	if (!effort || options.thinkingBudgets?.[effort] == null) {
+		return;
+	}
+	const budget = options.thinkingBudgets[effort];
+	// Qwen-compatible backends (Cloud, DashScope, proxied) use `thinking_budget`
+	// vLLM with qwen-chat-template uses `thinking_token_budget`
+	if (thinkingFormat === "qwen") {
+		(params as Record<string, unknown>).thinking_budget = budget;
+	} else {
+		params.thinking_token_budget = budget;
+	}
+}
 function buildParams(
 	model: Model<"openai-completions">,
 	context: Context,
@@ -1327,11 +1352,22 @@ function buildParams(
 		}
 	} else if (supportsReasoningParams && compat.thinkingFormat === "qwen" && model.reasoning) {
 		// Qwen uses top-level enable_thinking: boolean
-		params.enable_thinking = !!options?.reasoning && !options?.disableReasoning;
+		// vLLM supports thinking_token_budget for fine-grained reasoning control
+		const effort = options?.reasoning;
+		const budget = effort ? options?.thinkingBudgets?.[effort] : undefined;
+		const thinkingEnabled = !!effort && !options?.disableReasoning && budget !== undefined;
+		params.enable_thinking = thinkingEnabled;
+		applyThinkingBudget(params, options, compat.thinkingFormat);
 	} else if (supportsReasoningParams && compat.thinkingFormat === "qwen-chat-template" && model.reasoning) {
+		// Qwen chat-template variant uses chat_template_kwargs
+		const effort = options?.reasoning;
+		const budget = effort ? options?.thinkingBudgets?.[effort] : undefined;
+		const thinkingEnabled = !!effort && !options?.disableReasoning && budget !== undefined;
 		params.chat_template_kwargs = {
-			enable_thinking: !!options?.reasoning && !options?.disableReasoning,
+			enable_thinking: thinkingEnabled,
+			...(options?.thinkingBudgets ? { preserve_thinking: thinkingEnabled } : {}),
 		};
+		applyThinkingBudget(params, options, compat.thinkingFormat);
 	} else if (supportsReasoningParams && compat.thinkingFormat === "openrouter" && model.reasoning) {
 		// OpenRouter normalizes reasoning across providers via a nested reasoning object.
 		// Without an explicit signal, OpenRouter defaults reasoning models to thinking, which
@@ -1379,6 +1415,8 @@ function buildParams(
 		// contract and suppress reasoning for this single request.
 		delete params.reasoning_effort;
 		delete params.reasoning;
+		delete params.thinking_token_budget;
+		delete params.thinking_budget;
 	}
 
 	if (compat.disableReasoningOnForcedToolChoice && isForcedToolChoice(params.tool_choice)) {
@@ -1387,6 +1425,8 @@ function buildParams(
 		// turn while keeping the tool-selection contract intact.
 		delete params.reasoning_effort;
 		delete params.reasoning;
+		delete params.thinking_token_budget;
+		delete params.thinking_budget;
 		if (compat.thinkingFormat === "zai") {
 			params.thinking = { type: "disabled" };
 		}
