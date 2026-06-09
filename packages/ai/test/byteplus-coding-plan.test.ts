@@ -37,9 +37,21 @@ describe("BytePlus Coding Plan provider", () => {
 					data: [
 						{
 							id: "dola-seed-2.0-pro",
-							name: "Dola Seed 2.0 Pro",
-							context_length: "262144",
-							max_completion_tokens: 131072,
+							name: "Dola Seed API Alias",
+							context_length: "200000",
+							max_completion_tokens: 64000,
+						},
+						{
+							id: "skylark-embedding-vision-251215",
+							name: "Skylark Embedding Vision",
+							context_length: "4096",
+							max_completion_tokens: 4096,
+						},
+						{
+							id: "seedance-1-0-pro-250528",
+							name: "Seedance 1.0 Pro",
+							context_length: "8192",
+							max_completion_tokens: 8192,
 						},
 					],
 				}),
@@ -49,22 +61,31 @@ describe("BytePlus Coding Plan provider", () => {
 
 		const descriptor = PROVIDER_DESCRIPTORS.find(item => item.providerId === "byteplus-coding-plan");
 		const models = await descriptor?.createModelManagerOptions({ apiKey: "test-key" }).fetchDynamicModels?.();
+		expect(models?.map(item => item.id)).toEqual(["dola-seed-2.0-pro"]);
 		const model = models?.[0] as Model<"openai-completions"> | undefined;
 
 		expect(descriptor?.defaultModel).toBe("dola-seed-2.0-pro");
 		expect(requestedUrl).toBe("https://ark.ap-southeast.bytepluses.com/api/coding/v3/models");
 		expect(model?.provider).toBe("byteplus-coding-plan");
 		expect(model?.id).toBe("dola-seed-2.0-pro");
+		expect(model?.name).toBe("Dola Seed API Alias");
 		expect(model?.baseUrl).toBe("https://ark.ap-southeast.bytepluses.com/api/coding/v3");
 		expect(model?.api).toBe("openai-completions");
 		expect(model?.reasoning).toBe(true);
-		expect(model?.contextWindow).toBe(262144);
-		expect(model?.maxTokens).toBe(131072);
+		expect(model?.contextWindow).toBe(200000);
+		expect(model?.maxTokens).toBe(64000);
 		if (model?.api !== "openai-completions") {
 			throw new Error("Expected BytePlus Coding Plan discovery to return OpenAI completions models");
 		}
 		expect(model.compat?.supportsStore).toBe(false);
 		expect(model.compat?.supportsDeveloperRole).toBe(false);
+	});
+
+	it("does not probe the Coding Plan catalog without an API key", () => {
+		const descriptor = PROVIDER_DESCRIPTORS.find(item => item.providerId === "byteplus-coding-plan");
+		const options = descriptor?.createModelManagerOptions({});
+
+		expect(options?.fetchDynamicModels).toBeUndefined();
 	});
 
 	it("bundles the default Coding Plan model for startup selection before discovery", () => {
@@ -83,5 +104,7 @@ describe("BytePlus Coding Plan provider", () => {
 		expect(model.provider).toBe("byteplus-coding-plan");
 		expect(model.api).toBe("openai-completions");
 		expect(model.baseUrl).toBe("https://ark.ap-southeast.bytepluses.com/api/coding/v3");
+		expect(model.contextWindow).toBe(262144);
+		expect(model.maxTokens).toBe(131072);
 	});
 });

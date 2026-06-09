@@ -263,10 +263,16 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 	id: string;
 	name: string;
 	reasoning: boolean;
-	contextWindow?: number;
-	maxTokens?: number;
+	contextWindow: number;
+	maxTokens: number;
 }> = [
-	{ id: "ark-code-latest", name: "Ark Code Latest", reasoning: true },
+	{
+		id: "ark-code-latest",
+		name: "Ark Code Latest",
+		reasoning: true,
+		contextWindow: 262_144,
+		maxTokens: 131_072,
+	},
 	{
 		id: "bytedance-seed-code",
 		name: "ByteDance Seed Code",
@@ -274,7 +280,6 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 		contextWindow: 262_144,
 		maxTokens: 32_768,
 	},
-	{ id: "deepseek-v3.2", name: "DeepSeek V3.2", reasoning: true, contextWindow: 128_000, maxTokens: 32_000 },
 	{
 		id: "dola-seed-2.0-code",
 		name: "Dola Seed 2.0 Code",
@@ -315,20 +320,28 @@ function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
 	}));
 }
 
-function applyBytePlusCodingPlanCuratedLimits(models: readonly Model[]): Model[] {
-	return models.map(model => {
+function applyBytePlusCodingPlanCuratedModels(models: readonly Model[]): Model[] {
+	const references = new Map(BYTEPLUS_CODING_PLAN_MODELS.map(model => [model.id, model]));
+	return models.flatMap(model => {
 		if (model.provider !== "byteplus-coding-plan") {
-			return model;
+			return [model];
 		}
-		const reference = BYTEPLUS_CODING_PLAN_MODELS.find(item => item.id === model.id);
-		if (!reference || (reference.contextWindow === undefined && reference.maxTokens === undefined)) {
-			return model;
+		const reference = references.get(model.id);
+		if (!reference) {
+			return [];
 		}
-		return {
-			...model,
-			contextWindow: reference.contextWindow ?? model.contextWindow,
-			maxTokens: reference.maxTokens ?? model.maxTokens,
-		};
+		return [
+			{
+				...model,
+				reasoning: reference.reasoning,
+				input: ["text"],
+				compat: {
+					...model.compat,
+					supportsStore: false,
+					supportsDeveloperRole: false,
+				},
+			},
+		];
 	});
 }
 const ANTIGRAVITY_ENDPOINT = "https://daily-cloudcode-pa.sandbox.googleapis.com";
@@ -509,7 +522,7 @@ async function generateModels() {
 		}
 	}
 
-	allModels = applyBytePlusCodingPlanCuratedLimits(applyGlobalModelsDevFallback(allModels, modelsDevModels));
+	allModels = applyBytePlusCodingPlanCuratedModels(applyGlobalModelsDevFallback(allModels, modelsDevModels));
 	allModels = applyPremiumMultiplierOverrides(allModels);
 	allModels = applyCodexPricingFallback(allModels);
 	allModels = applyFireworksKimiMaxTokensCap(allModels);

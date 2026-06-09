@@ -199,8 +199,8 @@ function mapWithBundledReference<TApi extends Api>(
 		id: defaults.id,
 		name,
 		baseUrl: defaults.baseUrl,
-		contextWindow: toPositiveNumber(entry.context_length, reference.contextWindow),
-		maxTokens: toPositiveNumber(entry.max_completion_tokens, reference.maxTokens),
+		contextWindow: toPositiveNumber(toNumber(entry.context_length), reference.contextWindow),
+		maxTokens: toPositiveNumber(toNumber(entry.max_completion_tokens), reference.maxTokens),
 	};
 }
 
@@ -1062,24 +1062,33 @@ export function byteplusCodingPlanModelManagerOptions(
 	const references = createBundledReferenceMap<"openai-completions">("byteplus-coding-plan");
 	return {
 		providerId: "byteplus-coding-plan",
-		fetchDynamicModels: () =>
-			fetchOpenAICompatibleModels({
-				api: "openai-completions",
-				provider: "byteplus-coding-plan",
-				baseUrl,
-				apiKey,
-				mapModel: (entry, defaults) => {
-					const reference = references.get(defaults.id);
-					return {
-						...mapWithBundledReference(entry, defaults, reference),
-						compat: {
-							...reference?.compat,
-							supportsStore: false,
-							supportsDeveloperRole: false,
-						},
-					};
-				},
-			}),
+		...(apiKey && {
+			fetchDynamicModels: () =>
+				fetchOpenAICompatibleModels({
+					api: "openai-completions",
+					provider: "byteplus-coding-plan",
+					baseUrl,
+					apiKey,
+					filterModel: (_entry, model) => references.has(model.id),
+					mapModel: (entry, defaults) => {
+						const reference = references.get(defaults.id);
+						if (!reference) {
+							return defaults;
+						}
+						const model = mapWithBundledReference(entry, defaults, reference);
+						return {
+							...model,
+							reasoning: reference.reasoning,
+							input: reference.input,
+							compat: {
+								...model.compat,
+								supportsStore: false,
+								supportsDeveloperRole: false,
+							},
+						};
+					},
+				}),
+		}),
 	};
 }
 

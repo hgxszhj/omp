@@ -134,7 +134,7 @@
 - Stopped sending `max_tokens`/`max_completion_tokens` on OpenRouter (`openrouter.ai`) completions requests. OpenRouter filters out any upstream whose advertised output cap is below the requested `max_tokens`, so a value derived from the catalog (which reflects the highest-cap provider) silently excluded lower-cap upstreams — `provider.order: ["cerebras"]` for `z-ai/glm-4.7` fell through to DeepInfra because Cerebras's ~40k output cap is below the request, while `only: ["cerebras"]` (no fallback target) bypassed the filter and worked. Omitting the field lets each upstream self-cap and keeps provider routing (`only`/`order`) honored. Kimi via OpenRouter stays exempt — it derives TPM rate limits from `max_tokens`.
 ### Added
 
-- Added BytePlus Coding Plan as an OpenAI-compatible provider with `BYTEPLUS_CODING_PLAN_API_KEY` login/validation, runtime model discovery, bundled startup models in `models.json`, and curated context/output limits for known Coding Plan models.
+- Added BytePlus Coding Plan as an OpenAI-compatible provider with `BYTEPLUS_CODING_PLAN_API_KEY` login/validation, runtime model discovery, bundled startup models in `models.json`, and a curated allowlist for known Coding Plan text models.
 
 ## [15.10.7] - 2026-06-08
 
