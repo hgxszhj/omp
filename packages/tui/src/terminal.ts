@@ -4,10 +4,54 @@ import { $env, isBunTestRuntime, logger } from "@oh-my-pi/pi-utils";
 import { setKittyProtocolActive } from "./keys";
 import { StdinBuffer } from "./stdin-buffer";
 import { NotifyProtocol, setCellDimensions, setOsc99Supported, TERMINAL } from "./terminal-capabilities";
+import { setHangulCompatibilityJamoWidth } from "./utils";
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 const TERMINAL_PROGRESS_ACTIVE_SEQUENCE = "\x1b]9;4;3\x07";
 const TERMINAL_PROGRESS_CLEAR_SEQUENCE = "\x1b]9;4;0;\x07";
+const HANGUL_COMPAT_JAMO_WIDTH_PROBE_CHAR = "ㅁ";
+const HANGUL_COMPAT_JAMO_WIDTH_PROBE_TIMEOUT_MS = 250;
+
+export interface TerminalCursorPosition {
+	row: number;
+	col: number;
+}
+
+export function parseTerminalCursorPositionResponse(sequence: string): TerminalCursorPosition | null {
+	const match = sequence.match(/^\x1b\[(\d+);(\d+)R$/);
+	if (!match) return null;
+	const row = Number.parseInt(match[1]!, 10);
+	const col = Number.parseInt(match[2]!, 10);
+	if (!Number.isFinite(row) || !Number.isFinite(col) || row <= 0 || col <= 0) return null;
+	return { row, col };
+}
+
+export function shouldProbeHangulCompatibilityJamoWidth(
+	env: NodeJS.ProcessEnv = Bun.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	if (platform === "darwin") return true;
+	if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return true;
+	if (env.GHOSTTY_RESOURCES_DIR || env.ITERM_SESSION_ID || env.TERM_SESSION_ID) return true;
+
+	switch (env.TERM_PROGRAM?.toLowerCase()) {
+		case "apple_terminal":
+		case "ghostty":
+		case "iterm.app":
+			return true;
+		default:
+			return false;
+	}
+}
+
+export function resolveHangulCompatibilityJamoWidthFromProbe(
+	before: TerminalCursorPosition,
+	after: TerminalCursorPosition,
+): 1 | 2 | null {
+	if (before.row !== after.row) return null;
+	const delta = after.col - before.col;
+	return delta === 1 || delta === 2 ? delta : null;
+}
 
 /**
  * Maximum encoded UTF-8 bytes per `process.stdout.write` call on Windows.
@@ -248,6 +292,8 @@ export interface Terminal {
 	onAppearanceChange(callback: (appearance: TerminalAppearance) => void): void;
 	/** The last detected terminal appearance, or undefined if not yet known. */
 	get appearance(): TerminalAppearance | undefined;
+	/** Register a callback for when the probed Hangul Compatibility Jamo width differs from the platform default. */
+	set onHangulCompatibilityJamoWidthChanged(handler: (() => void) | undefined);
 	/**
 	 * Register a callback fired once per DEC private mode when its DECRQM support
 	 * status resolves. Optional: only real terminals implement capability probing.
@@ -312,6 +358,9 @@ export class ProcessTerminal implements Terminal {
 	#osc99ResponseBuffer = "";
 	#osc99Capabilities = new Map<string, string>();
 	#privateCsiResponseBuffer = "";
+	#publicCsiResponseBuffer = "";
+	#hangulCompatibilityJamoWidthProbe?: { before?: TerminalCursorPosition; timeout?: Timer };
+	#onHangulCompatibilityJamoWidthChanged?: () => void;
 	#da1SentinelOwners: Da1SentinelOwner[] = [];
 	/** Resolved DECRQM support per private mode (mode → supported). */
 	#privateModeSupport = new Map<number, boolean>();
@@ -385,6 +434,9 @@ export class ProcessTerminal implements Terminal {
 		// The query handler intercepts input temporarily, then installs the user's handler
 		// See: https://sw.kovidgoyal.net/kitty/keyboard-protocol/
 		this.#queryAndEnableKittyProtocol();
+		if (shouldProbeHangulCompatibilityJamoWidth()) {
+			this.#queryHangulCompatibilityJamoWidth();
+		}
 
 		// Query terminal background color via OSC 11 for dark/light detection.
 		// Uses DA1 (Primary Device Attributes) as a sentinel: terminals process
@@ -514,6 +566,10 @@ export class ProcessTerminal implements Terminal {
 		// In-band resize report (DEC mode 2048): \x1b[48;rows;cols;yPixels;xPixels t
 		const inBandResizePattern = /^\x1b\[48;(\d+);(\d+);(\d+);(\d+)t$/;
 
+		// Public CSI partial: \x1b[<digits/semicolons>... — same split-response
+		// defense, scoped to cursor-position reports from the jamo width probe.
+		const publicCsiPartialPattern = /^\x1b\[[\d;]*$/;
+
 		// Forward individual sequences to the input handler
 		this.#stdinBuffer.on("data", (sequence: string) => {
 			// Reassemble split private CSI responses (DA1, kitty keyboard, Mode 2031).
@@ -563,7 +619,9 @@ export class ProcessTerminal implements Terminal {
 			// terminator, then fall through to the resize handler below. A
 			// reassembled sequence that turns out not to be a resize report (e.g. a
 			// split kitty `\x1b[48;…u` for a digit key) is forwarded to the input
-			// handler rather than dropped.
+			// handler rather than dropped. Runs before the jamo-probe CPR reassembly
+			// so an in-band prefix is always claimed here, never by the broader
+			// public-CSI matcher during the startup probe window.
 			const inBandResizePartialPattern = /^\x1b\[4[\d;]*$/;
 			const isInBandResizePartial = this.#inBandResizeActive && inBandResizePartialPattern.test(sequence);
 			if (this.#inBandResizeBuffer && sequence.startsWith("\x1b")) {
@@ -590,6 +648,55 @@ export class ProcessTerminal implements Terminal {
 					return;
 				} else {
 					// Still accumulating the report.
+					return;
+				}
+			}
+
+			// Public-CSI reassembly for the Hangul jamo-width probe's cursor-position
+			// report (CPR, `\x1b[<row>;<col>R`). Runs after in-band resize reassembly
+			// so a resize prefix is claimed there first; this only owns CPR-shaped
+			// replies, and only while the startup probe is in flight (or a split CPR
+			// tail is still draining just after it timed out).
+			let reassembledFromProbe = false;
+			if (
+				this.#publicCsiResponseBuffer ||
+				(publicCsiPartialPattern.test(sequence) && this.#hangulCompatibilityJamoWidthProbe)
+			) {
+				if (this.#publicCsiResponseBuffer && sequence.startsWith("\x1b")) {
+					this.#publicCsiResponseBuffer = "";
+				} else {
+					this.#publicCsiResponseBuffer += sequence;
+					if (this.#publicCsiResponseBuffer.length > 64) {
+						this.#publicCsiResponseBuffer = "";
+						return;
+					}
+					// The public buffer only ever reassembles a CPR (jamo probe), so
+					// 'R' is the sole valid terminator. Any other trailing byte means
+					// the reply diverged and is handled below.
+					if (this.#publicCsiResponseBuffer.endsWith("R")) {
+						sequence = this.#publicCsiResponseBuffer;
+						this.#publicCsiResponseBuffer = "";
+						reassembledFromProbe = true;
+					} else if (!publicCsiPartialPattern.test(this.#publicCsiResponseBuffer)) {
+						// Diverged from a CPR shape — drop the buffered probe noise but
+						// let the current chunk fall through so real input is not eaten.
+						this.#publicCsiResponseBuffer = "";
+					} else {
+						return;
+					}
+				}
+			}
+
+			// CSI <row>;<col>R is ambiguous: it is our probe's cursor-position
+			// report, but also a modified function key (e.g. shift+F3 = CSI 1;2R
+			// under modifyOtherKeys/kitty). Only treat it as a CPR while a probe is
+			// in flight, or when it was reassembled from our probe buffer (a split
+			// reply whose tail can land just after the probe timed out). Otherwise
+			// let it through so real key input is not dropped.
+			if (this.#hangulCompatibilityJamoWidthProbe || reassembledFromProbe) {
+				const cursorPosition = parseTerminalCursorPositionResponse(sequence);
+				if (cursorPosition) {
+					this.#handleHangulCompatibilityJamoWidthProbeResponse(cursorPosition);
 					return;
 				}
 			}
@@ -900,6 +1007,49 @@ export class ProcessTerminal implements Terminal {
 		}, 150);
 	}
 
+	#queryHangulCompatibilityJamoWidth(): void {
+		if (this.#hangulCompatibilityJamoWidthProbe) return;
+		const probe: { before?: TerminalCursorPosition; timeout?: Timer } = {};
+		probe.timeout = setTimeout(() => {
+			// Resolve to the platform default but leave any in-flight public-CSI
+			// buffer to keep draining, so a split CPR tail that lands just after the
+			// timeout is still reassembled and swallowed instead of leaking as input.
+			this.#hangulCompatibilityJamoWidthProbe = undefined;
+		}, HANGUL_COMPAT_JAMO_WIDTH_PROBE_TIMEOUT_MS);
+		probe.timeout.unref?.();
+		this.#hangulCompatibilityJamoWidthProbe = probe;
+		// Wrap in DEC 2026 synchronized output to prevent ㅁ flashing on terminals
+		// that don't atomically batch a single write() (slow tmux/SSH paths).
+		// Reset DECSTBM to full screen first so \x1b[9999;1H lands on the real
+		// last row regardless of any active scrolling region.
+		// Note: \x1b[?25l (hide cursor) is not restored by \x1b8 (DECRC doesn't
+		// save DECTCEM) — the first TUI render frame re-asserts cursor visibility.
+		this.#safeWrite(
+			`\x1b[?2026h\x1b[r\x1b7\x1b[?25l\x1b[9999;1H\x1b[2K\x1b[6n${HANGUL_COMPAT_JAMO_WIDTH_PROBE_CHAR}\x1b[6n\r\x1b[2K\x1b8\x1b[?2026l`,
+		);
+	}
+
+	#handleHangulCompatibilityJamoWidthProbeResponse(position: TerminalCursorPosition): boolean {
+		const probe = this.#hangulCompatibilityJamoWidthProbe;
+		if (!probe) return false;
+		if (!probe.before) {
+			probe.before = position;
+			return true;
+		}
+		const width = resolveHangulCompatibilityJamoWidthFromProbe(probe.before, position);
+		if (width !== null && setHangulCompatibilityJamoWidth(width)) {
+			this.#onHangulCompatibilityJamoWidthChanged?.();
+		}
+		if (probe.timeout) clearTimeout(probe.timeout);
+		this.#hangulCompatibilityJamoWidthProbe = undefined;
+		this.#publicCsiResponseBuffer = "";
+		return true;
+	}
+
+	set onHangulCompatibilityJamoWidthChanged(handler: (() => void) | undefined) {
+		this.#onHangulCompatibilityJamoWidthChanged = handler;
+	}
+
 	/**
 	 * Probe a DEC private mode via DECRQM (`CSI ? mode $ p`) plus a DA1 sentinel.
 	 * The sentinel guarantees resolution even from terminals that ignore DECRQM.
@@ -1076,6 +1226,11 @@ export class ProcessTerminal implements Terminal {
 		this.#osc99Capabilities.clear();
 		setOsc99Supported(false);
 		this.#privateCsiResponseBuffer = "";
+		this.#publicCsiResponseBuffer = "";
+		if (this.#hangulCompatibilityJamoWidthProbe?.timeout) {
+			clearTimeout(this.#hangulCompatibilityJamoWidthProbe.timeout);
+		}
+		this.#hangulCompatibilityJamoWidthProbe = undefined;
 		this.#inBandResizeBuffer = "";
 		this.#da1SentinelOwners.length = 0;
 		this.#privateModeCallbacks = [];

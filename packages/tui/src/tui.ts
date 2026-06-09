@@ -927,6 +927,7 @@ export class TUI extends Container {
 				this.#armMultiplexerResizeTimer(false);
 			},
 		);
+		this.terminal.onHangulCompatibilityJamoWidthChanged = () => this.requestRender();
 		for (const listener of this.#startListeners) {
 			try {
 				listener();

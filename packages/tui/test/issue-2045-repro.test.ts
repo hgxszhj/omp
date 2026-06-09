@@ -43,6 +43,7 @@ class CaptureTerminal implements Terminal {
 	setTitle(): void {}
 	setProgress(): void {}
 	onAppearanceChange(): void {}
+	set onHangulCompatibilityJamoWidthChanged(_: (() => void) | undefined) {}
 }
 
 class RawLinesComponent implements Component {

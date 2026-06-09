@@ -437,6 +437,35 @@ describe("ProcessTerminal OSC 11 appearance detection", () => {
 		const pops = writes.filter(w => w === "\x1b[<u").length;
 		expect(pops).toBe(1);
 	});
+
+	it("passes CPR-shaped modified function keys through once no jamo probe is in flight", () => {
+		vi.useFakeTimers();
+		// Force the startup jamo-width probe to run (darwin gate) so we can prove
+		// CPR-shaped input is only swallowed while a probe is pending.
+		Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+		const { terminal, received } = setupTerminal();
+		// Let the probe time out — no probe is in flight afterwards.
+		vi.advanceTimersByTime(1000);
+		// shift+F3 under modifyOtherKeys/kitty is CSI 1;2R — identical in shape to a
+		// cursor-position report. With no probe pending it must reach the input handler.
+		process.stdin.emit("data", "\x1b[1;2R");
+		expect(received).toContain("\x1b[1;2R");
+		terminal.stop();
+	});
+
+	it("swallows a split CPR tail that lands after the jamo probe times out", () => {
+		vi.useFakeTimers();
+		Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+		const { terminal, received } = setupTerminal();
+		// Probe is in flight at startup; the CPR reply is split across the timeout:
+		// the head is buffered while pending, the tail lands after the timeout.
+		process.stdin.emit("data", "\x1b[3");
+		vi.advanceTimersByTime(1000);
+		process.stdin.emit("data", ";5R");
+		// Reassembled and swallowed — the tail must never leak into the prompt.
+		expect(received).toEqual([]);
+		terminal.stop();
+	});
 });
 
 describe("ProcessTerminal DECRQM + in-band resize (DEC 2026/2048)", () => {
