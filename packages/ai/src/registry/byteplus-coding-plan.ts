@@ -1,7 +1,6 @@
-import { byteplusCodingPlanModelManagerOptions } from "../provider-models/openai-compat";
 import { createApiKeyLogin } from "./api-key-login";
 import type { OAuthLoginCallbacks } from "./oauth/types";
-import type { ModelManagerConfig, ProviderDefinition } from "./types";
+import type { ProviderDefinition } from "./types";
 
 const AUTH_URL = "https://www.byteplus.com/en/activity/codingplan";
 const API_BASE_URL = "https://ark.ap-southeast.bytepluses.com/api/coding/v3";
@@ -24,9 +23,5 @@ export const loginBytePlusCodingPlan = createApiKeyLogin({
 export const byteplusCodingPlanProvider = {
 	id: "byteplus-coding-plan",
 	name: "BytePlus Coding Plan",
-	defaultModel: VALIDATION_MODEL,
-	createModelManagerOptions: (config: ModelManagerConfig) => byteplusCodingPlanModelManagerOptions(config),
-	catalogDiscovery: { label: "BytePlus Coding Plan", envVars: ["BYTEPLUS_CODING_PLAN_API_KEY"] },
-	envKeys: "BYTEPLUS_CODING_PLAN_API_KEY",
 	login: (cb: OAuthLoginCallbacks) => loginBytePlusCodingPlan(cb),
 } as const satisfies ProviderDefinition;
