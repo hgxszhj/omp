@@ -1,9 +1,10 @@
 import { describe, expect, test, vi } from "bun:test";
 import { streamOllama } from "@oh-my-pi/pi-ai/providers/ollama";
 import type { Context, Tool } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { ollamaModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl, Model } from "@oh-my-pi/pi-catalog/types";
+import type { FetchImpl, ModelSpec } from "@oh-my-pi/pi-catalog/types";
 
 interface OllamaRequestBody {
 	tools?: Array<{ function: { name: string } }>;
@@ -44,7 +45,10 @@ describe("ollama local provider discovery", () => {
 		expect(model?.api).toBe("openai-responses");
 		expect(model?.contextWindow).toBe(1048576);
 		expect(model?.reasoning).toBe(true);
-		expect(model?.thinking).toEqual({ mode: "effort", minLevel: Effort.Minimal, maxLevel: Effort.High });
+		expect(model?.thinking).toEqual({
+			mode: "effort",
+			efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High],
+		});
 		expect(model?.input).toEqual(["text", "image"]);
 	});
 
@@ -102,7 +106,7 @@ describe("ollama tool forcing", () => {
 			});
 		});
 
-		const model = {
+		const model = buildModel({
 			id: "ggml-org/gemma-3-1b-it/GGUF",
 			name: "Gemma 3 1B",
 			api: "ollama-chat",
@@ -113,7 +117,7 @@ describe("ollama tool forcing", () => {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 32_768,
 			maxTokens: 8_192,
-		} satisfies Model<"ollama-chat">;
+		} satisfies ModelSpec<"ollama-chat">);
 		const readTool = {
 			name: "read",
 			description: "Read a file",
