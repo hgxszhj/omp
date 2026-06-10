@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the published npm CLI bundle to include the prebuilt stats dashboard client so `omp stats` can start after global installs. ([#2254](https://github.com/can1357/oh-my-pi/issues/2254))
+
 ## [15.10.12] - 2026-06-10
 
 ### Added
