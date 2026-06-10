@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added per-task agent overrides to the `task` tool so mixed batches can resolve each task's agent independently while preserving the top-level default agent ([#1403](https://github.com/can1357/oh-my-pi/issues/1403)).
 ## [15.10.12] - 2026-06-10
 
 ### Added

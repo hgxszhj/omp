@@ -94,6 +94,33 @@ describe("task renderer: streaming call preview", () => {
 		expect(out).not.toContain("Tasks (");
 	});
 
+	it("renders while streamed task args are missing the default agent", () => {
+		const out = render({
+			tasks: [{ id: "First", description: "Do the first thing", assignment: "..." }],
+		} as unknown as TaskParams);
+
+		expect(out).toContain("Task");
+		expect(out).toContain("First");
+
+		const emptyOut = render({ tasks: [] } as unknown as TaskParams);
+		expect(emptyOut).toContain("Task");
+	});
+
+	it("caps distinct agent buckets in the mixed-agent header", () => {
+		const tasks = Array.from({ length: 6 }, (_, i) => ({
+			id: `Task${i + 1}`,
+			description: `Task ${i + 1}`,
+			assignment: "...",
+			agent: `agent-${i + 1}`,
+		}));
+		const out = render({ agent: "default", tasks }, false);
+		const header = out.split("\n")[0] ?? "";
+
+		expect(header).toContain("mixed (");
+		expect(header).toContain("… 3 more agents");
+		expect(header).not.toContain("agent-4×1");
+	});
+
 	it("caps the collapsed list and reports the overflow as agents", () => {
 		const tasks = Array.from({ length: 15 }, (_, i) => ({
 			id: `Agent${i + 1}`,

@@ -19,6 +19,7 @@ import {
 	formatMoreItems,
 	formatStatusIcon,
 	replaceTabs,
+	TRUNCATE_LENGTHS,
 	type ToolUIStatus,
 	truncateToWidth,
 } from "../tools/render-utils";
@@ -155,6 +156,34 @@ function formatTaskId(id: string): string {
 	// (e.g. "Anna.Bob"). Render the hierarchy with a ">" breadcrumb.
 	const segments = id.split(".");
 	return segments.length < 2 ? id : segments.join(">");
+}
+
+function formatAgentName(agent: string | undefined): string {
+	return agent ? truncateToWidth(replaceTabs(agent), TRUNCATE_LENGTHS.SHORT) : "";
+}
+
+const MIXED_AGENT_BATCH_LIMIT = 3;
+
+function formatCallAgentBatch(args: TaskParams): string {
+	const tasks = args.tasks ?? [];
+	if (tasks.length === 0) return formatAgentName(args.agent);
+	const counts = new Map<string, number>();
+	for (const task of tasks) {
+		if (!task) continue;
+		const agent = task.agent ?? args.agent;
+		if (!agent) continue;
+		counts.set(agent, (counts.get(agent) ?? 0) + 1);
+	}
+	if (counts.size === 0) return formatAgentName(args.agent);
+	if (counts.size === 1) return formatAgentName(Array.from(counts.keys())[0] ?? args.agent);
+	const entries = Array.from(counts);
+	const visible = entries
+		.slice(0, MIXED_AGENT_BATCH_LIMIT)
+		.map(([agent, count]) => `${formatAgentName(agent)}×${count}`);
+	if (entries.length > MIXED_AGENT_BATCH_LIMIT) {
+		visible.push(formatMoreItems(entries.length - MIXED_AGENT_BATCH_LIMIT, "agent"));
+	}
+	return truncateToWidth(`mixed (${visible.join(", ")})`, TRUNCATE_LENGTHS.LINE);
 }
 
 const MISSING_YIELD_WARNING_PREFIX = "SYSTEM WARNING: Subagent exited without calling yield tool";
@@ -575,7 +604,7 @@ export function renderCall(
 	theme: Theme,
 ): Component {
 	const showIsolated = "isolated" in args && args.isolated === true;
-	const header = renderStatusLine({ icon: "pending", title: "Task", description: args.agent }, theme);
+	const header = renderStatusLine({ icon: "pending", title: "Task", description: formatCallAgentBatch(args) }, theme);
 	const contextSectionRenderer = createContextSectionRenderer(args, theme);
 	return framedBlock(theme, width => {
 		const sections: Array<{ label?: string; lines: readonly string[]; separator?: boolean }> = [];
@@ -668,6 +697,7 @@ function renderAgentProgress(
 	} else if (progress.status === "completed") {
 		statusLine = appendAgentStats(statusLine, { ...progress, showResolvedModelBadge: showBadge }, theme);
 	}
+	statusLine += `${theme.sep.dot}${theme.fg("dim", formatAgentName(progress.agent))}`;
 
 	lines.push(statusLine);
 
@@ -954,6 +984,7 @@ function renderAgentResult(
 		theme,
 	);
 	statusLine += `${theme.sep.dot}${theme.fg("dim", formatDuration(result.durationMs))}`;
+	statusLine += `${theme.sep.dot}${theme.fg("dim", formatAgentName(result.agent))}`;
 
 	if (result.truncated) {
 		statusLine += ` ${theme.fg("warning", "[truncated]")}`;

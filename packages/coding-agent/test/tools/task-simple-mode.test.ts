@@ -31,6 +31,19 @@ function getSchemaProperties(tool: TaskTool): Record<string, unknown> {
 	return wire.properties ?? {};
 }
 
+function toRecord(value: unknown): Record<string, unknown> {
+	return value != null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function getTaskItemSchema(tool: TaskTool): Record<string, unknown> {
+	const tasksSchema = toRecord(getSchemaProperties(tool).tasks);
+	return toRecord(tasksSchema.items);
+}
+
+function getTaskItemProperties(tool: TaskTool): Record<string, unknown> {
+	return toRecord(getTaskItemSchema(tool).properties);
+}
+
 function getFirstText(result: { content: Array<{ type: string; text?: string }> }): string {
 	const content = result.content.find(part => part.type === "text");
 	return content?.type === "text" ? (content.text ?? "") : "";
@@ -41,6 +54,20 @@ describe("task.simple", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("exposes optional per-task agent overrides in the task item schema", async () => {
+		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({
+			agents: TEST_AGENTS,
+			projectAgentsDir: null,
+		});
+
+		const tool = await TaskTool.create(createSession());
+		const taskItemProperties = getTaskItemProperties(tool);
+		const taskItemSchema = getTaskItemSchema(tool);
+		const taskItemRequired = Array.isArray(taskItemSchema.required) ? taskItemSchema.required : [];
+
+		expect(taskItemProperties.agent).toBeDefined();
+		expect(taskItemRequired).not.toContain("agent");
+	});
 	it("removes only the custom schema input in schema-free mode", async () => {
 		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({
 			agents: TEST_AGENTS,
