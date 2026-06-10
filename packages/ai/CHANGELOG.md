@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `openai-compatible` auth registry provider, using the dedicated `OPENAI_COMPAT_API_KEY` env var.
+
 ## [15.10.12] - 2026-06-10
 
 ### Added
