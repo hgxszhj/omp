@@ -572,6 +572,10 @@
 
 - Fixed `@`-mention auto-read injecting an unrelated, same-named file when a mention did not point at a real path — e.g. an npm scope like `@scope/`, a partial path, or a bare token. `generateFileMentionMessages` resolution previously fell back to prefix and repo-wide fuzzy matching (globbing the whole project on every such mention) and auto-read the single "best" guess. Resolution is now exact-only: a mention is auto-read only when it resolves to an existing file or directory; otherwise it is left as prose. The TUI `@`-selector already inserts the real, complete path before send, so post-send guessing was both unnecessary and the source of the wrong-file reads. Directories still resolve and are listed. Removes the per-mention `**/*` project scan.
 
+### Added
+
+- Added a `Ctrl+B` shortcut in the `/tree` session-tree selector that branches from the highlighted entry. It moves the active leaf to that entry without the "Summarize branch?" prompt and drops you there, so your next message forks a new child while the line you left stays in the tree to return to. Pairs with the existing `Enter` (navigate, with optional summary) and `Shift+L` (label) actions, and the tree header now advertises it ([#1931](https://github.com/can1357/oh-my-pi/pull/1931) by [@AbdulazizAFM](https://github.com/AbdulazizAFM)).
+
 ## [15.9.2] - 2026-06-05
 
 ### Added
