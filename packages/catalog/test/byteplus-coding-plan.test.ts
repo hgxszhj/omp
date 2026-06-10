@@ -114,6 +114,7 @@ describe("BytePlus Coding Plan catalog provider", () => {
 	});
 
 	it("marks documented multimodal BytePlus models as image-capable", () => {
+		expect(getBundledModel("byteplus-coding-plan", "ark-code-latest").input).toEqual(["text", "image"]);
 		expect(getBundledModel("byteplus-coding-plan", "dola-seed-2.0-code").input).toEqual(["text", "image"]);
 		expect(getBundledModel("byteplus-coding-plan", "bytedance-seed-code").input).toEqual(["text", "image"]);
 		expect(getBundledModel("byteplus-coding-plan", "kimi-k2.5").input).toEqual(["text", "image"]);

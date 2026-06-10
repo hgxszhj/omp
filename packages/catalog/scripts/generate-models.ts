@@ -276,6 +276,7 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 		id: "ark-code-latest",
 		name: "Ark Code Latest",
 		reasoning: true,
+		input: ["text", "image"],
 		contextWindow: 262_144,
 		maxTokens: 131_072,
 	},

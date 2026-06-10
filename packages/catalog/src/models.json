@@ -11230,7 +11230,8 @@
 			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
 			"reasoning": true,
 			"input": [
-				"text"
+				"text",
+				"image"
 			],
 			"cost": {
 				"input": 0,
@@ -11240,14 +11241,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"auto": {
@@ -11268,14 +11274,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 32768,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"bytedance-seed-code": {
@@ -11320,14 +11331,19 @@
 			},
 			"contextWindow": 1048576,
 			"maxTokens": 393216,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"deepseek-v4-pro": {
@@ -11348,14 +11364,19 @@
 			},
 			"contextWindow": 1048576,
 			"maxTokens": 393216,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"dola-seed-2.0-code": {
@@ -11377,14 +11398,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"dola-seed-2.0-lite": {
@@ -11405,14 +11431,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"dola-seed-2.0-pro": {
@@ -11433,14 +11464,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"glm-4.7": {
@@ -11461,14 +11497,19 @@
 			},
 			"contextWindow": 204800,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"glm-5.1": {
@@ -11489,14 +11530,19 @@
 			},
 			"contextWindow": 204800,
 			"maxTokens": 131072,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"gpt-oss-120b": {
@@ -11517,14 +11563,19 @@
 			},
 			"contextWindow": 131072,
 			"maxTokens": 32768,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		},
 		"kimi-k2.5": {
@@ -11546,14 +11597,19 @@
 			},
 			"contextWindow": 262144,
 			"maxTokens": 32768,
+			"thinking": {
+				"mode": "effort",
+				"efforts": [
+					"minimal",
+					"low",
+					"medium",
+					"high",
+					"xhigh"
+				]
+			},
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
-			},
-			"thinking": {
-				"mode": "effort",
-				"minLevel": "minimal",
-				"maxLevel": "xhigh"
 			}
 		}
 	},
@@ -12182,7 +12238,7 @@
 				"cacheRead": 0.3,
 				"cacheWrite": 3.75
 			},
-			"contextWindow": 1000000,
+			"contextWindow": 200000,
 			"maxTokens": 64000,
 			"thinking": {
 				"mode": "anthropic-budget-effort",
@@ -53610,9 +53666,6 @@
 			},
 			"contextWindow": 131072,
 			"maxTokens": 65536,
-			"compat": {
-				"supportsToolChoice": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -53621,6 +53674,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsToolChoice": false
 			}
 		},
 		"baidu/ernie-4.5-21b-a3b": {
@@ -55336,9 +55392,6 @@
 			},
 			"contextWindow": 204800,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsToolChoice": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -55347,6 +55400,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsToolChoice": false
 			}
 		},
 		"minimax/minimax-m2.7": {
@@ -59843,9 +59899,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 256000,
-			"compat": {
-				"supportsToolChoice": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -59854,6 +59907,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsToolChoice": false
 			}
 		},
 		"stepfun/step-3.7-flash": {
@@ -59875,9 +59931,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 256000,
-			"compat": {
-				"supportsToolChoice": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -59886,6 +59939,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsToolChoice": false
 			}
 		},
 		"tencent/hy3-preview": {
@@ -61769,9 +61825,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 128000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -61781,6 +61834,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-opus-4-5": {
@@ -61802,9 +61858,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 64000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -61814,6 +61867,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-opus-4-6": {
@@ -61835,9 +61891,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 128000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -61847,6 +61900,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-opus-4-6-fast": {
@@ -61890,9 +61946,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 128000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -61902,6 +61955,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-opus-4-7-fast": {
@@ -61945,9 +62001,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 128000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -61957,6 +62010,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-opus-4-8-fast": {
@@ -62000,9 +62056,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62012,6 +62065,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-sonnet-4-5": {
@@ -62033,9 +62089,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 64000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62045,6 +62098,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-sonnet-4-6": {
@@ -62066,9 +62122,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 64000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62078,6 +62131,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"claude-sonnet-45": {
@@ -62099,9 +62155,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62111,6 +62164,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"deepseek-v3.2": {
@@ -62131,9 +62187,6 @@
 			},
 			"contextWindow": 160000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62143,6 +62196,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"deepseek-v4-flash": {
@@ -62163,9 +62219,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 384000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62175,6 +62228,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"deepseek-v4-pro": {
@@ -62195,9 +62251,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 384000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62207,6 +62260,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"e2ee-gemma-3-27b-p": {
@@ -62624,9 +62680,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 65536,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62635,6 +62688,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"gemini-3-pro-preview": {
@@ -62656,15 +62712,15 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 64000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
 					"low",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"gemma-4-uncensored": {
@@ -62929,9 +62985,6 @@
 			},
 			"contextWindow": 1000000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62941,6 +62994,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"grok-build-0-1": {
@@ -62983,9 +63039,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 10000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -62995,6 +63048,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"hermes-3-llama-3.1-405b": {
@@ -63038,9 +63094,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63050,6 +63103,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"kimi-k2-6": {
@@ -63092,9 +63148,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 262144,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63104,6 +63157,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"llama-3.2-3b": {
@@ -63190,9 +63246,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63202,6 +63255,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"minimax-m25": {
@@ -63222,9 +63278,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63234,6 +63287,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"minimax-m27": {
@@ -63277,9 +63333,6 @@
 			},
 			"contextWindow": 500000,
 			"maxTokens": 131072,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63289,6 +63342,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"mistral-31-24b": {
@@ -63333,9 +63389,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 256000,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63345,6 +63398,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"mistral-small-3-2-24b-instruct": {
@@ -63453,9 +63509,6 @@
 			},
 			"contextWindow": 200000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63465,6 +63518,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"openai-gpt-4o-2024-11-20": {
@@ -63529,9 +63585,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63541,6 +63594,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"openai-gpt-52-codex": {
@@ -63562,9 +63618,6 @@
 			},
 			"contextWindow": 256000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63574,6 +63627,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"openai-gpt-53-codex": {
@@ -63836,9 +63892,6 @@
 			},
 			"contextWindow": 128000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63847,6 +63900,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"qwen3-4b": {
@@ -63867,9 +63923,6 @@
 			},
 			"contextWindow": 32000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -63878,6 +63931,9 @@
 					"medium",
 					"high"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"qwen3-5-35b-a3b": {
@@ -64229,9 +64285,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -64241,6 +64294,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"zai-org-glm-4.7-flash": {
@@ -64261,9 +64317,6 @@
 			},
 			"contextWindow": 128000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -64273,6 +64326,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"zai-org-glm-5": {
@@ -64293,9 +64349,6 @@
 			},
 			"contextWindow": 198000,
 			"maxTokens": 8192,
-			"compat": {
-				"supportsUsageInStreaming": false
-			},
 			"thinking": {
 				"mode": "effort",
 				"efforts": [
@@ -64305,6 +64358,9 @@
 					"high",
 					"xhigh"
 				]
+			},
+			"compat": {
+				"supportsUsageInStreaming": false
 			}
 		},
 		"zai-org-glm-5-1": {
@@ -70304,7 +70360,7 @@
 				"cacheWrite": 0
 			},
 			"contextWindow": 2000000,
-			"maxTokens": 30000,
+			"maxTokens": 8888,
 			"compat": {
 				"reasoningEffortMap": {
 					"minimal": "low"
@@ -70329,7 +70385,7 @@
 				"cacheWrite": 0
 			},
 			"contextWindow": 2000000,
-			"maxTokens": 30000,
+			"maxTokens": 8888,
 			"compat": {
 				"reasoningEffortMap": {
 					"minimal": "low"
@@ -70389,7 +70445,7 @@
 				"cacheWrite": 0
 			},
 			"contextWindow": 1000000,
-			"maxTokens": 30000,
+			"maxTokens": 8888,
 			"compat": {
 				"reasoningEffortMap": {
 					"minimal": "low"
