@@ -4,7 +4,7 @@ import type { ProviderDefinition } from "./types";
 
 const AUTH_URL = "https://www.byteplus.com/en/activity/codingplan";
 const API_BASE_URL = "https://ark.ap-southeast.bytepluses.com/api/coding/v3";
-const VALIDATION_MODEL = "dola-seed-2.0-pro";
+const VALIDATION_MODEL = "ark-code-latest";
 
 export const loginBytePlusCodingPlan = createApiKeyLogin({
 	providerLabel: "BytePlus Coding Plan",

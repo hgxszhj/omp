@@ -10476,13 +10476,13 @@
 				"maxLevel": "xhigh"
 			}
 		},
-		"bytedance-seed-code": {
-			"id": "bytedance-seed-code",
-			"name": "ByteDance Seed Code",
+		"auto": {
+			"id": "auto",
+			"name": "Auto",
 			"api": "openai-completions",
 			"provider": "byteplus-coding-plan",
 			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
-			"reasoning": false,
+			"reasoning": true,
 			"input": [
 				"text"
 			],
@@ -10497,6 +10497,91 @@
 			"compat": {
 				"supportsStore": false,
 				"supportsDeveloperRole": false
+			},
+			"thinking": {
+				"mode": "effort",
+				"minLevel": "minimal",
+				"maxLevel": "xhigh"
+			}
+		},
+		"bytedance-seed-code": {
+			"id": "bytedance-seed-code",
+			"name": "ByteDance Seed Code",
+			"api": "openai-completions",
+			"provider": "byteplus-coding-plan",
+			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+			"reasoning": false,
+			"input": [
+				"text",
+				"image"
+			],
+			"cost": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0
+			},
+			"contextWindow": 262144,
+			"maxTokens": 32768,
+			"compat": {
+				"supportsStore": false,
+				"supportsDeveloperRole": false
+			}
+		},
+		"deepseek-v4-flash": {
+			"id": "deepseek-v4-flash",
+			"name": "DeepSeek V4 Flash",
+			"api": "openai-completions",
+			"provider": "byteplus-coding-plan",
+			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+			"reasoning": true,
+			"input": [
+				"text"
+			],
+			"cost": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0
+			},
+			"contextWindow": 1048576,
+			"maxTokens": 393216,
+			"compat": {
+				"supportsStore": false,
+				"supportsDeveloperRole": false
+			},
+			"thinking": {
+				"mode": "effort",
+				"minLevel": "minimal",
+				"maxLevel": "xhigh"
+			}
+		},
+		"deepseek-v4-pro": {
+			"id": "deepseek-v4-pro",
+			"name": "DeepSeek V4 Pro",
+			"api": "openai-completions",
+			"provider": "byteplus-coding-plan",
+			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+			"reasoning": true,
+			"input": [
+				"text"
+			],
+			"cost": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0
+			},
+			"contextWindow": 1048576,
+			"maxTokens": 393216,
+			"compat": {
+				"supportsStore": false,
+				"supportsDeveloperRole": false
+			},
+			"thinking": {
+				"mode": "effort",
+				"minLevel": "minimal",
+				"maxLevel": "xhigh"
 			}
 		},
 		"dola-seed-2.0-code": {
@@ -10507,7 +10592,8 @@
 			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
 			"reasoning": true,
 			"input": [
-				"text"
+				"text",
+				"image"
 			],
 			"cost": {
 				"input": 0,
@@ -10675,7 +10761,8 @@
 			"baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
 			"reasoning": true,
 			"input": [
-				"text"
+				"text",
+				"image"
 			],
 			"cost": {
 				"input": 0,

@@ -69,7 +69,7 @@ export const CATALOG_PROVIDERS = [
 	},
 	{
 		id: "byteplus-coding-plan",
-		defaultModel: "dola-seed-2.0-pro",
+		defaultModel: "ark-code-latest",
 		envVars: ["BYTEPLUS_CODING_PLAN_API_KEY"],
 		createModelManagerOptions: (config: ModelManagerConfig) => byteplusCodingPlanModelManagerOptions(config),
 		catalogDiscovery: { label: "BytePlus Coding Plan" },

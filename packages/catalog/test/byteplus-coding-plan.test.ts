@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
 import { DEFAULT_MODEL_PER_PROVIDER, PROVIDER_DESCRIPTORS } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 
@@ -24,8 +24,8 @@ describe("BytePlus Coding Plan catalog provider", () => {
 	it("exposes catalog metadata from the catalog table", () => {
 		const descriptor = PROVIDER_DESCRIPTORS.find(item => item.providerId === "byteplus-coding-plan");
 
-		expect(DEFAULT_MODEL_PER_PROVIDER["byteplus-coding-plan"]).toBe("dola-seed-2.0-pro");
-		expect(descriptor?.defaultModel).toBe("dola-seed-2.0-pro");
+		expect(DEFAULT_MODEL_PER_PROVIDER["byteplus-coding-plan"]).toBe("ark-code-latest");
+		expect(descriptor?.defaultModel).toBe("ark-code-latest");
 		expect(descriptor?.catalogDiscovery?.label).toBe("BytePlus Coding Plan");
 		expect(descriptor?.catalogDiscovery?.envVars).toContain("BYTEPLUS_CODING_PLAN_API_KEY");
 	});
@@ -42,6 +42,12 @@ describe("BytePlus Coding Plan catalog provider", () => {
 							name: "Dola Seed API Alias",
 							context_length: "200000",
 							max_completion_tokens: 64000,
+						},
+						{
+							id: "deepseek-v4-pro",
+							name: "DeepSeek V4 Pro",
+							context_length: "1048576",
+							max_completion_tokens: 393216,
 						},
 						{
 							id: "skylark-embedding-vision-251215",
@@ -63,8 +69,9 @@ describe("BytePlus Coding Plan catalog provider", () => {
 
 		const descriptor = PROVIDER_DESCRIPTORS.find(item => item.providerId === "byteplus-coding-plan");
 		const models = await descriptor?.createModelManagerOptions({ apiKey: "test-key" }).fetchDynamicModels?.();
-		expect(models?.map(item => item.id)).toEqual(["dola-seed-2.0-pro"]);
-		const model = models?.[0] as Model<"openai-completions"> | undefined;
+		expect(models?.map(item => item.id)).toEqual(["deepseek-v4-pro", "dola-seed-2.0-pro"]);
+		const model = models?.find(item => item.id === "dola-seed-2.0-pro") as Model<"openai-completions"> | undefined;
+		const deepseek = models?.find(item => item.id === "deepseek-v4-pro") as Model<"openai-completions"> | undefined;
 
 		expect(requestedUrl).toBe("https://ark.ap-southeast.bytepluses.com/api/coding/v3/models");
 		expect(model?.provider).toBe("byteplus-coding-plan");
@@ -75,6 +82,9 @@ describe("BytePlus Coding Plan catalog provider", () => {
 		expect(model?.reasoning).toBe(true);
 		expect(model?.contextWindow).toBe(200000);
 		expect(model?.maxTokens).toBe(64000);
+		expect(deepseek?.reasoning).toBe(true);
+		expect(deepseek?.contextWindow).toBe(1048576);
+		expect(deepseek?.maxTokens).toBe(393216);
 		if (model?.api !== "openai-completions") {
 			throw new Error("Expected BytePlus Coding Plan discovery to return OpenAI completions models");
 		}
@@ -89,8 +99,8 @@ describe("BytePlus Coding Plan catalog provider", () => {
 		expect(options?.fetchDynamicModels).toBeUndefined();
 	});
 
-	it("bundles the default Coding Plan model for startup selection before discovery", () => {
-		const model = getBundledModel("byteplus-coding-plan", "dola-seed-2.0-pro");
+	it("bundles the default Coding Plan alias for startup selection before discovery", () => {
+		const model = getBundledModel("byteplus-coding-plan", "ark-code-latest");
 
 		expect(model.provider).toBe("byteplus-coding-plan");
 		expect(model.api).toBe("openai-completions");
@@ -99,13 +109,38 @@ describe("BytePlus Coding Plan catalog provider", () => {
 		expect(model.maxTokens).toBe(131072);
 	});
 
-	it("bundles the console-selected ark-code-latest alias", () => {
-		const model = getBundledModel("byteplus-coding-plan", "ark-code-latest");
+	it("bundles the documented active Coding Plan model set", () => {
+		const ids = getBundledModels("byteplus-coding-plan").map(model => model.id);
 
-		expect(model.provider).toBe("byteplus-coding-plan");
-		expect(model.api).toBe("openai-completions");
-		expect(model.baseUrl).toBe("https://ark.ap-southeast.bytepluses.com/api/coding/v3");
-		expect(model.contextWindow).toBe(262144);
-		expect(model.maxTokens).toBe(131072);
+		expect(ids).toEqual([
+			"ark-code-latest",
+			"auto",
+			"bytedance-seed-code",
+			"deepseek-v4-flash",
+			"deepseek-v4-pro",
+			"dola-seed-2.0-code",
+			"dola-seed-2.0-lite",
+			"dola-seed-2.0-pro",
+			"glm-4.7",
+			"glm-5.1",
+			"gpt-oss-120b",
+			"kimi-k2.5",
+		]);
+	});
+
+	it("marks documented multimodal BytePlus models as image-capable", () => {
+		expect(getBundledModel("byteplus-coding-plan", "dola-seed-2.0-code").input).toEqual(["text", "image"]);
+		expect(getBundledModel("byteplus-coding-plan", "bytedance-seed-code").input).toEqual(["text", "image"]);
+		expect(getBundledModel("byteplus-coding-plan", "kimi-k2.5").input).toEqual(["text", "image"]);
+	});
+
+	it("bundles documented DeepSeek V4 Coding Plan limits", () => {
+		const flash = getBundledModel("byteplus-coding-plan", "deepseek-v4-flash");
+		const pro = getBundledModel("byteplus-coding-plan", "deepseek-v4-pro");
+
+		expect(flash.contextWindow).toBe(1048576);
+		expect(flash.maxTokens).toBe(393216);
+		expect(pro.contextWindow).toBe(1048576);
+		expect(pro.maxTokens).toBe(393216);
 	});
 });

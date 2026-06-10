@@ -23,10 +23,15 @@ describe("BytePlus Coding Plan provider", () => {
 	it("opens the Coding Plan page and validates against the Coding Plan API", async () => {
 		const authUrls: string[] = [];
 		const validationUrls: string[] = [];
+		const validationModels: string[] = [];
 		const provider = getProviderDefinition("byteplus-coding-plan");
 
-		mockFetch(input => {
+		mockFetch((input, init) => {
 			validationUrls.push(String(input));
+			const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+			if (body && typeof body.model === "string") {
+				validationModels.push(body.model);
+			}
 			return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
 		});
 
@@ -39,5 +44,6 @@ describe("BytePlus Coding Plan provider", () => {
 		expect(getOAuthProviders().map(info => info.id)).toContain("byteplus-coding-plan");
 		expect(authUrls).toEqual(["https://www.byteplus.com/en/activity/codingplan"]);
 		expect(validationUrls).toEqual(["https://ark.ap-southeast.bytepluses.com/api/coding/v3/chat/completions"]);
+		expect(validationModels).toEqual(["ark-code-latest"]);
 	});
 });

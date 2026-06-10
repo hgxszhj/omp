@@ -263,6 +263,7 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 	id: string;
 	name: string;
 	reasoning: boolean;
+	input?: ("text" | "image")[];
 	contextWindow: number;
 	maxTokens: number;
 }> = [
@@ -274,9 +275,17 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 		maxTokens: 131_072,
 	},
 	{
+		id: "auto",
+		name: "Auto",
+		reasoning: true,
+		contextWindow: 262_144,
+		maxTokens: 32_768,
+	},
+	{
 		id: "bytedance-seed-code",
 		name: "ByteDance Seed Code",
 		reasoning: false,
+		input: ["text", "image"],
 		contextWindow: 262_144,
 		maxTokens: 32_768,
 	},
@@ -284,6 +293,7 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 		id: "dola-seed-2.0-code",
 		name: "Dola Seed 2.0 Code",
 		reasoning: true,
+		input: ["text", "image"],
 		contextWindow: 262_144,
 		maxTokens: 131_072,
 	},
@@ -295,10 +305,31 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 		maxTokens: 131_072,
 	},
 	{ id: "dola-seed-2.0-pro", name: "Dola Seed 2.0 Pro", reasoning: true, contextWindow: 262_144, maxTokens: 131_072 },
+	{
+		id: "deepseek-v4-flash",
+		name: "DeepSeek V4 Flash",
+		reasoning: true,
+		contextWindow: 1_048_576,
+		maxTokens: 393_216,
+	},
+	{
+		id: "deepseek-v4-pro",
+		name: "DeepSeek V4 Pro",
+		reasoning: true,
+		contextWindow: 1_048_576,
+		maxTokens: 393_216,
+	},
 	{ id: "glm-4.7", name: "GLM 4.7", reasoning: true, contextWindow: 204_800, maxTokens: 131_072 },
 	{ id: "glm-5.1", name: "GLM 5.1", reasoning: true, contextWindow: 204_800, maxTokens: 131_072 },
 	{ id: "gpt-oss-120b", name: "GPT OSS 120B", reasoning: true, contextWindow: 131_072, maxTokens: 32_768 },
-	{ id: "kimi-k2.5", name: "Kimi K2.5", reasoning: true, contextWindow: 262_144, maxTokens: 32_768 },
+	{
+		id: "kimi-k2.5",
+		name: "Kimi K2.5",
+		reasoning: true,
+		input: ["text", "image"],
+		contextWindow: 262_144,
+		maxTokens: 32_768,
+	},
 ];
 
 function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
@@ -309,7 +340,7 @@ function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
 		provider: "byteplus-coding-plan",
 		baseUrl: BYTEPLUS_CODING_PLAN_BASE_URL,
 		reasoning: model.reasoning,
-		input: ["text"],
+		input: model.input ?? ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: model.contextWindow ?? UNK_CONTEXT_WINDOW,
 		maxTokens: model.maxTokens ?? UNK_MAX_TOKENS,
@@ -334,7 +365,7 @@ function applyBytePlusCodingPlanCuratedModels(models: readonly Model[]): Model[]
 			{
 				...model,
 				reasoning: reference.reasoning,
-				input: ["text"],
+				input: reference.input ?? ["text"],
 				compat: {
 					...model.compat,
 					supportsStore: false,
