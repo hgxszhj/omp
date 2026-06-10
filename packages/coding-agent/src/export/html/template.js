@@ -861,7 +861,9 @@
           html += '<div class="tool-diff">';
           for (const line of diffLines) {
             const cls = line.match(/^\+/) ? 'diff-added' : line.match(/^-/) ? 'diff-removed' : 'diff-context';
-            html += '<div class="' + cls + '">' + escapeHtml(replaceTabs(line)) + '</div>';
+            // Blank gap rows mark non-contiguous regions; show a unicode ellipsis.
+            const display = line.trim().length === 0 ? '\u2026' : replaceTabs(line);
+            html += '<div class="' + cls + '">' + escapeHtml(display) + '</div>';
           }
           html += '</div>';
         } else if (result) {
@@ -981,8 +983,8 @@
         return out;
       }
 
-      function renderTodoWrite(name, args, result, ctx) {
-        let html = toolHead('todo_write');
+      function renderTodo(name, args, result, ctx) {
+        let html = toolHead('todo');
         const ops = Array.isArray(args.ops) ? args.ops : null;
         if (ops) {
           html += '<div class="tool-args">';
@@ -1520,7 +1522,7 @@
         search: renderSearch,
         find: renderFind,
         lsp: renderLsp,
-        todo_write: renderTodoWrite,
+        todo: renderTodo,
         task: renderTask,
         web_search: renderWebSearch,
         fetch: renderFetch,

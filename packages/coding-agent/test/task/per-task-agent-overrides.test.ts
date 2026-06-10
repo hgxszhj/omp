@@ -117,6 +117,7 @@ function createSession(
 		getModelString: () => "openai/default",
 		getActiveModelString: () => "openai/default",
 		modelRegistry,
+		asyncJobManager: AsyncJobManager.instance(),
 	} as unknown as ToolSession;
 }
 

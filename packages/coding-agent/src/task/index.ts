@@ -16,10 +16,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
-import type { Usage } from "@oh-my-pi/pi-ai";
-import { $env, prompt, Snowflake } from "@oh-my-pi/pi-utils";
+import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import { $env, logger, prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "..";
-import { AsyncJobManager } from "../async";
 import { resolveAgentModelPatterns } from "../config/model-resolver";
 import { MCPManager } from "../mcp/manager";
 import type { Theme } from "../modes/theme/theme";
@@ -42,9 +41,10 @@ import {
 // Import review tools for side effects (registers subagent tool handlers)
 import "../tools/review";
 import type { LocalProtocolOptions } from "../internal-urls";
+import { loadOverallPlanReference } from "../plan-mode/plan-handoff";
 import { generateCommitMessage } from "../utils/commit-message-generator";
 import * as git from "../utils/git";
-import { discoverAgents } from "./discovery";
+import { type DiscoveryResult, discoverAgents } from "./discovery";
 import { runSubprocess } from "./executor";
 import { AgentOutputManager } from "./output-manager";
 import { mapWithConcurrencyLimit, Semaphore } from "./parallel";
@@ -72,7 +72,10 @@ function renderSubagentUserPrompt(assignment: string, simpleMode: TaskSimpleMode
 		independentMode: simpleMode === "independent",
 	});
 }
-function createUsageTotals(): Usage {
+
+type UsageTotals = AssistantMessage["usage"];
+
+function createUsageTotals(): UsageTotals {
 	return {
 		input: 0,
 		output: 0,
@@ -83,7 +86,7 @@ function createUsageTotals(): Usage {
 	};
 }
 
-function addUsageTotals(target: Usage, usage: Partial<Usage>): void {
+function addUsageTotals(target: UsageTotals, usage: Partial<UsageTotals>): void {
 	const input = usage.input ?? 0;
 	const output = usage.output ?? 0;
 	const cacheRead = usage.cacheRead ?? 0;
@@ -97,7 +100,7 @@ function addUsageTotals(target: Usage, usage: Partial<Usage>): void {
 			cacheRead: 0,
 			cacheWrite: 0,
 			total: 0,
-		} satisfies Usage["cost"]);
+		} satisfies UsageTotals["cost"]);
 
 	target.input += input;
 	target.output += output;
@@ -120,6 +123,7 @@ export type {
 	AgentDefinition,
 	AgentProgress,
 	SingleResult,
+	SubagentEventPayload,
 	SubagentLifecyclePayload,
 	SubagentProgressPayload,
 	TaskParams,
@@ -131,6 +135,41 @@ export {
 	TASK_SUBAGENT_PROGRESS_CHANNEL,
 	taskSchema,
 } from "./types";
+
+// Built-in tools whose approval tier is "read" (see tool classes' `approval`).
+// An agent is read-only iff its declared tools are a non-empty subset of this set.
+// Fail-safe: any unknown tool makes the agent not read-only.
+export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+	"read",
+	"search",
+	"find",
+	"web_search",
+	"ast_grep",
+	"yield",
+	"irc",
+	"ask",
+	"job",
+	"todo",
+	"recall",
+	"reflect",
+	"retain",
+	"memory_edit",
+	"render_mermaid",
+	"inspect_image",
+	"checkpoint",
+	"rewind",
+	"resolve",
+	"report_finding",
+	"search_tool_bm25",
+]);
+
+const PLAN_MODE_BASE_TOOLS = ["read", "search", "find", "lsp", "web_search"] as const;
+const PLAN_MODE_BASE_TOOL_NAMES: ReadonlySet<string> = new Set(PLAN_MODE_BASE_TOOLS);
+const PLAN_MODE_AGENT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set(["ast_grep", "report_finding"]);
+
+export function isReadOnlyAgent(agent: AgentDefinition): boolean {
+	return !!agent.tools?.length && agent.tools.every(tool => READ_ONLY_TOOL_NAMES.has(tool));
+}
 
 /**
  * Render the tool description from a cached agent list and current settings.
@@ -158,9 +197,14 @@ function renderDescription(
 		);
 		filteredAgents = filteredAgents.filter(a => allowed.has(a.name));
 	}
+	const renderedAgents = filteredAgents.map(agent => ({
+		name: agent.name,
+		description: agent.description,
+		readOnly: isReadOnlyAgent(agent),
+	}));
 	const { contextEnabled, customSchemaEnabled } = getTaskSimpleModeCapabilities(simpleMode);
 	return prompt.render(taskDescriptionTemplate, {
-		agents: filteredAgents,
+		agents: renderedAgents,
 		spawningDisabled,
 		MAX_CONCURRENCY: maxConcurrency,
 		isolationEnabled,
@@ -324,12 +368,100 @@ function resolveTaskAgents(
 
 function agentForPlanMode(agent: AgentDefinition, planModeEnabled: boolean): AgentDefinition {
 	if (!planModeEnabled) return agent;
+	const planModeTools = [
+		...PLAN_MODE_BASE_TOOLS,
+		...(agent.tools ?? []).filter(
+			tool => PLAN_MODE_AGENT_TOOL_ALLOWLIST.has(tool) && !PLAN_MODE_BASE_TOOL_NAMES.has(tool),
+		),
+	];
 	return {
 		...agent,
 		systemPrompt: `${planModeSubagentPrompt}\n\n${agent.systemPrompt}`,
-		tools: ["read", "search", "find", "lsp", "web_search"],
+		tools: planModeTools,
 		spawns: undefined,
 	};
+}
+
+/** Sentinel for async jobs whose subagent finished with a failing result; batch counters are already updated. */
+class TaskJobError extends Error {}
+
+/**
+ * Validate task ids: every task needs a non-empty id and ids must be unique
+ * (case-insensitive). Returns a problem description, or undefined when valid.
+ */
+function validateTaskIds(tasks: TaskParams["tasks"]): string | undefined {
+	const missingTaskIndexes: number[] = [];
+	const idIndexes = new Map<string, number[]>();
+
+	for (let i = 0; i < tasks.length; i++) {
+		const id = tasks[i]?.id;
+		if (typeof id !== "string" || id.trim() === "") {
+			missingTaskIndexes.push(i);
+			continue;
+		}
+		const normalizedId = id.toLowerCase();
+		const indexes = idIndexes.get(normalizedId);
+		if (indexes) {
+			indexes.push(i);
+		} else {
+			idIndexes.set(normalizedId, [i]);
+		}
+	}
+
+	const duplicateIds: Array<{ id: string; indexes: number[] }> = [];
+	for (const [normalizedId, indexes] of idIndexes.entries()) {
+		if (indexes.length > 1) {
+			duplicateIds.push({
+				id: tasks[indexes[0]]?.id ?? normalizedId,
+				indexes,
+			});
+		}
+	}
+
+	if (missingTaskIndexes.length === 0 && duplicateIds.length === 0) {
+		return undefined;
+	}
+
+	const problems: string[] = [];
+	if (missingTaskIndexes.length > 0) {
+		problems.push(`Missing task ids at indexes: ${missingTaskIndexes.join(", ")}`);
+	}
+	if (duplicateIds.length > 0) {
+		const details = duplicateIds.map(entry => `${entry.id} (indexes ${entry.indexes.join(", ")})`).join("; ");
+		problems.push(`Duplicate task ids detected (case-insensitive): ${details}`);
+	}
+	return `Invalid tasks: ${problems.join(". ")}`;
+}
+
+/**
+ * Process-level memo for create-time agent discovery, keyed by resolved cwd.
+ *
+ * `TaskTool.create` runs for every (sub)agent session in this process and the
+ * walk-up + plugin-registry scan in `discoverAgents` is identical for a given
+ * cwd, so repeat creations reuse the first scan. Execution-time discovery
+ * (`#executeSync`) intentionally stays fresh. The memo also tracks the live
+ * `discoverAgents` binding: test spies swap that binding, which invalidates
+ * the memo automatically.
+ */
+const discoveryMemo = new Map<string, Promise<DiscoveryResult>>();
+let discoveryMemoFn: typeof discoverAgents | undefined;
+
+function discoverAgentsForCreate(cwd: string): Promise<DiscoveryResult> {
+	const fn = discoverAgents;
+	if (discoveryMemoFn !== fn) {
+		discoveryMemoFn = fn;
+		discoveryMemo.clear();
+	}
+	const key = path.resolve(cwd);
+	let pending = discoveryMemo.get(key);
+	if (!pending) {
+		pending = fn(cwd);
+		discoveryMemo.set(key, pending);
+		pending.catch(() => {
+			if (discoveryMemo.get(key) === pending) discoveryMemo.delete(key);
+		});
+	}
+	return pending;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -382,6 +514,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	readonly strict = true;
 	readonly loadMode = "discoverable";
 	readonly renderResult = renderResult;
+	// Suppress the streaming call preview once a (partial or final) result exists
+	// so the task renders as ONE block that transitions in place — not a pending
+	// call frame stacked above the result frame. Mirrors `taskToolRenderer`.
+	readonly mergeCallAndResult = true;
 	readonly #discoveredAgents: AgentDefinition[];
 	readonly #blockedAgent: string | undefined;
 
@@ -426,12 +562,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	 * Create a TaskTool instance with async agent discovery.
 	 */
 	static async create(session: ToolSession): Promise<TaskTool> {
-		const { agents } = await discoverAgents(session.cwd);
+		const { agents } = await discoverAgentsForCreate(session.cwd);
 		return new TaskTool(session, agents);
 	}
 
 	async execute(
-		_toolCallId: string,
+		toolCallId: string,
 		rawParams: unknown,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
@@ -445,12 +581,17 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 
 		const taskItems = params.tasks ?? [];
 		if (taskItems.length === 0) {
-			return this.#executeSync(_toolCallId, params, signal, onUpdate);
+			return this.#executeSync(toolCallId, params, signal, onUpdate);
+		}
+
+		const taskIdProblem = validateTaskIds(taskItems);
+		if (taskIdProblem) {
+			return createTaskModeError(taskIdProblem);
 		}
 
 		const asyncEnabled = this.session.settings.get("async.enabled");
 		if (!asyncEnabled) {
-			return this.#executeSync(_toolCallId, params, signal, onUpdate);
+			return this.#executeSync(toolCallId, params, signal, onUpdate);
 		}
 
 		const { agents } = await discoverAgents(this.session.cwd);
@@ -465,15 +606,17 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const resolvedAgents = agentResolution.agents;
 
 		if (resolvedAgents.some(agent => agent.blocking === true)) {
-			return this.#executeSync(_toolCallId, params, signal, onUpdate);
+			return this.#executeSync(toolCallId, params, signal, onUpdate);
 		}
 
-		const manager = AsyncJobManager.instance();
+		const manager = this.session.asyncJobManager;
 		if (!manager) {
-			return {
-				content: [{ type: "text", text: "Async execution is enabled but no async job manager is available." }],
-				details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
-			};
+			// Async was requested but no manager is registered (e.g. an
+			// orphaned session whose host never wired one up). Falling back
+			// to the sync path keeps the tool usable; only background/job-poll
+			// semantics are lost.
+			logger.warn("task: async.enabled but no AsyncJobManager registered; falling back to sync execution");
+			return this.#executeSync(toolCallId, params, signal, onUpdate);
 		}
 
 		const outputManager =
@@ -511,9 +654,13 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		let failedJobs = 0;
 
 		const getProgressSnapshot = (): AgentProgress[] => {
+			// Shallow copies: top-level fields are reassigned (never mutated in
+			// place) and the large nested payloads (extractedToolData) are
+			// immutable once attached — structuredClone here cost O(batch × payload)
+			// per progress event.
 			return Array.from(progressByTaskId.values())
 				.sort((a, b) => a.index - b.index)
-				.map(progress => structuredClone(progress));
+				.map(progress => ({ ...progress }));
 		};
 
 		const buildAsyncDetails = (state: "running" | "completed" | "failed", jobId: string): TaskToolDetails => ({
@@ -539,6 +686,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			const taskItem = taskItems[i];
 			if (signal?.aborted) {
 				failedSchedules.push(`${taskItem.id}: cancelled before scheduling`);
+				completedJobs += 1;
 				const progress = progressByTaskId.get(taskItem.id);
 				if (progress) {
 					progress.status = "aborted";
@@ -553,7 +701,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				const jobId = manager.register(
 					"task",
 					label,
-					async ({ signal: runSignal, reportProgress }) => {
+					async ({ signal: runSignal, reportProgress, markRunning }) => {
 						const startedAt = Date.now();
 						const progress = progressByTaskId.get(taskItem.id);
 						await semaphore.acquire();
@@ -562,8 +710,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 							if (progress) {
 								progress.status = "aborted";
 							}
+							completedJobs += 1;
+							failedJobs += 1;
 							throw new Error("Aborted before execution");
 						}
+						markRunning();
 						if (progress) {
 							progress.status = "running";
 						}
@@ -572,17 +723,15 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 							buildAsyncDetails("running", startedJobs[0]?.jobId ?? label) as unknown as Record<string, unknown>,
 						);
 						try {
-							const result = await this.#executeSync(_toolCallId, singleParams, runSignal, undefined, [
-								uniqueId,
-							]);
+							const result = await this.#executeSync(toolCallId, singleParams, runSignal, undefined, [uniqueId]);
 							const finalText = result.content.find(part => part.type === "text")?.text ?? "(no output)";
 							const singleResult = result.details?.results[0];
+							// A missing per-task result means #executeSync failed at the
+							// tool level (results: []) — treat it as a failure, not success.
+							const resultFailed =
+								!singleResult || (singleResult.aborted ?? false) || singleResult.exitCode !== 0;
 							if (progress) {
-								progress.status = singleResult?.aborted
-									? "aborted"
-									: (singleResult?.exitCode ?? 0) === 0
-										? "completed"
-										: "failed";
+								progress.status = singleResult?.aborted ? "aborted" : resultFailed ? "failed" : "completed";
 								progress.durationMs = singleResult?.durationMs ?? Math.max(0, Date.now() - startedAt);
 								progress.tokens = singleResult?.tokens ?? 0;
 								progress.contextTokens = singleResult?.contextTokens;
@@ -593,7 +742,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 								progress.retryState = undefined;
 							}
 							completedJobs += 1;
-							if (singleResult && ((singleResult.aborted ?? false) || singleResult.exitCode !== 0)) {
+							if (resultFailed) {
 								failedJobs += 1;
 							}
 							const remaining = taskItems.length - completedJobs;
@@ -613,8 +762,15 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 									`Background task batch complete: ${completedJobs}/${taskItems.length} finished.`,
 								);
 							}
+							if (resultFailed) {
+								// Mark the job itself failed; counters above are already updated.
+								throw new TaskJobError(finalText);
+							}
 							return finalText;
 						} catch (error) {
+							if (error instanceof TaskJobError) {
+								throw error;
+							}
 							if (progress) {
 								progress.status = "failed";
 								progress.durationMs = Math.max(0, Date.now() - startedAt);
@@ -645,6 +801,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					},
 					{
 						id: label,
+						queued: true,
 						ownerId: this.session.getAgentId?.() ?? undefined,
 						onProgress: (text, details) => {
 							const progressDetails =
@@ -658,6 +815,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				failedSchedules.push(`${taskItem.id}: ${message}`);
+				completedJobs += 1;
 				const progress = progressByTaskId.get(taskItem.id);
 				if (progress) {
 					progress.status = "failed";
@@ -720,7 +878,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	}
 
 	async #executeSync(
-		_toolCallId: string,
+		toolCallId: string,
 		params: TaskParams,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
@@ -757,6 +915,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			};
 		}
 
+		const planModeState = this.session.getPlanModeState?.();
 		// Handle empty or missing tasks
 		if (!params.tasks || params.tasks.length === 0) {
 			return {
@@ -777,45 +936,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		}
 
 		const tasks = params.tasks;
-		const missingTaskIndexes: number[] = [];
-		const idIndexes = new Map<string, number[]>();
-
-		for (let i = 0; i < tasks.length; i++) {
-			const id = tasks[i]?.id;
-			if (typeof id !== "string" || id.trim() === "") {
-				missingTaskIndexes.push(i);
-				continue;
-			}
-			const normalizedId = id.toLowerCase();
-			const indexes = idIndexes.get(normalizedId);
-			if (indexes) {
-				indexes.push(i);
-			} else {
-				idIndexes.set(normalizedId, [i]);
-			}
-		}
-
-		const duplicateIds: Array<{ id: string; indexes: number[] }> = [];
-		for (const [normalizedId, indexes] of idIndexes.entries()) {
-			if (indexes.length > 1) {
-				duplicateIds.push({
-					id: tasks[indexes[0]]?.id ?? normalizedId,
-					indexes,
-				});
-			}
-		}
-
-		if (missingTaskIndexes.length > 0 || duplicateIds.length > 0) {
-			const problems: string[] = [];
-			if (missingTaskIndexes.length > 0) {
-				problems.push(`Missing task ids at indexes: ${missingTaskIndexes.join(", ")}`);
-			}
-			if (duplicateIds.length > 0) {
-				const details = duplicateIds.map(entry => `${entry.id} (indexes ${entry.indexes.join(", ")})`).join("; ");
-				problems.push(`Duplicate task ids detected (case-insensitive): ${details}`);
-			}
+		const taskIdProblem = validateTaskIds(tasks);
+		if (taskIdProblem) {
 			return {
-				content: [{ type: "text", text: `Invalid tasks: ${problems.join(". ")}` }],
+				content: [{ type: "text", text: taskIdProblem }],
 				details: {
 					projectAgentsDir,
 					results: [],
@@ -882,6 +1006,17 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		// across the whole tree and outputs land flat in the parent's dir.
 		const parentArtifactManager = this.session.getArtifactManager?.() ?? undefined;
 
+		// When the session is executing an approved plan, hand the overall plan to
+		// every subagent so they share the main agent's plan context. Skipped in
+		// plan mode (read-only exploration uses planModeSubagentPrompt instead) and
+		// when no plan file exists at the session's reference path.
+		const planReference = planModeState?.enabled
+			? undefined
+			: await loadOverallPlanReference(
+					this.session.getPlanReferencePath?.() ?? "local://PLAN.md",
+					localProtocolOptions,
+				);
+
 		// Initialize progress tracking
 		const progressMap = new Map<number, AgentProgress>();
 
@@ -930,7 +1065,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			const promptTemplates = this.session.promptTemplates;
 			const parentEvalSessionId = this.session.getEvalSessionId?.() ?? undefined;
 			const mcpManager = this.session.mcpManager ?? MCPManager.instance();
-			const planModeEnabled = this.session.getPlanModeState?.()?.enabled === true;
+			const planModeEnabled = planModeState?.enabled === true;
 			const agentModelOverrides = this.session.settings.get("task.agentModelOverrides");
 			const parentActiveModelPattern = this.session.getActiveModelString?.();
 			const fallbackModelPattern = this.session.getModelString?.();
@@ -992,7 +1127,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			}
 			emitProgress();
 
-			const runTask = async (execution: (typeof taskExecutions)[number], index: number) => {
+			const runTask = async (
+				execution: (typeof taskExecutions)[number],
+				index: number,
+				workerSignal?: AbortSignal,
+			) => {
 				const {
 					task,
 					agent,
@@ -1009,8 +1148,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						task: renderSubagentUserPrompt(task.assignment, simpleMode),
 						assignment: task.assignment.trim(),
 						context: sharedContext,
+						planReference,
 						description: task.description,
 						index,
+						parentToolCallId: toolCallId,
 						id: task.id,
 						taskDepth,
 						modelOverride,
@@ -1022,12 +1163,13 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						artifactsDir: effectiveArtifactsDir,
 						contextFile: contextFilePath,
 						enableLsp: subagentLspEnabled,
-						signal,
+						signal: workerSignal ?? signal,
 						eventBus: this.session.eventBus,
 						onProgress: progress => {
-							progressMap.set(index, {
-								...structuredClone(progress),
-							});
+							// Shallow snapshot; recentTools is mutated in place by the
+							// executor, the rest is reassigned or immutable. A deep clone
+							// here cost O(extractedToolData) per progress event.
+							progressMap.set(index, { ...progress, recentTools: progress.recentTools.slice() });
 							emitProgress();
 						},
 						authStorage: this.session.authStorage,
@@ -1039,6 +1181,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						autoloadSkills,
 						workspaceTree: this.session.workspaceTree,
 						promptTemplates,
+						rules: this.session.rules,
+						preloadedExtensionPaths: this.session.extensionPaths,
+						preloadedCustomToolPaths: this.session.customToolPaths,
 						localProtocolOptions,
 						parentArtifactManager,
 						parentHindsightSessionState: this.session.getHindsightSessionState?.(),
@@ -1066,8 +1211,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						task: renderSubagentUserPrompt(task.assignment, simpleMode),
 						assignment: task.assignment.trim(),
 						context: sharedContext,
+						planReference,
 						description: task.description,
 						index,
+						parentToolCallId: toolCallId,
 						id: task.id,
 						taskDepth,
 						modelOverride,
@@ -1079,12 +1226,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						artifactsDir: effectiveArtifactsDir,
 						contextFile: contextFilePath,
 						enableLsp: subagentLspEnabled,
-						signal,
+						signal: workerSignal ?? signal,
 						eventBus: this.session.eventBus,
 						onProgress: progress => {
-							progressMap.set(index, {
-								...structuredClone(progress),
-							});
+							progressMap.set(index, { ...progress, recentTools: progress.recentTools.slice() });
 							emitProgress();
 						},
 						authStorage: this.session.authStorage,
@@ -1096,6 +1241,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						autoloadSkills,
 						workspaceTree: this.session.workspaceTree,
 						promptTemplates,
+						rules: this.session.rules,
 						localProtocolOptions,
 						parentArtifactManager,
 						parentHindsightSessionState: this.session.getHindsightSessionState?.(),
@@ -1271,6 +1417,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 								const conflictPart = mergeResult.conflict ? `\nConflict: ${mergeResult.conflict}` : "";
 								mergeSummary = `\n\n<system-notification>Branch merge failed. ${mergedPart}${failedPart}${conflictPart}\nUnmerged branches remain for manual resolution.</system-notification>`;
 							}
+							if (mergeResult.stashConflict) {
+								mergeSummary += `\n\n<system-notification>${mergeResult.stashConflict}</system-notification>`;
+							}
 						}
 
 						// Clean up merged branches (keep failed ones for manual resolution)
@@ -1279,9 +1428,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 							await cleanupTaskBranches(repoRoot, allBranches);
 						}
 					} else {
-						// Patch mode: combine and apply patches
-						const patchesInOrder = results.map(result => result.patchPath).filter(Boolean) as string[];
-						const missingPatch = results.some(result => !result.patchPath);
+						// Patch mode: apply patches from successful tasks. Failed or
+						// aborted siblings must not block completed work from landing.
+						const successfulResults = results.filter(r => r.exitCode === 0 && !r.error && !r.aborted);
+						const patchesInOrder = successfulResults.map(result => result.patchPath).filter(Boolean) as string[];
+						const missingPatch = successfulResults.some(result => !result.patchPath);
 						if (missingPatch) {
 							changesApplied = false;
 							hadAnyChanges = false;
