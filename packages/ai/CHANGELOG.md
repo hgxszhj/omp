@@ -2,11 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added BytePlus Coding Plan catalog coverage for the current ModelArk Coding Plan lineup: `ark-code-latest`/`auto`, Dola Seed 2.0 Pro/Lite/Code, ByteDance Seed Code, Kimi K2.5, GLM 5.1/4.7, DeepSeek V4 Flash/Pro, and GPT-OSS-120b. `ark-code-latest` is now also used as the default and login validation model.
+
 ## [15.10.12] - 2026-06-10
 
 ### Added
 
-- Added BytePlus Coding Plan catalog coverage for the current ModelArk Coding Plan lineup: `ark-code-latest`/`auto`, Dola Seed 2.0 Pro/Lite/Code, ByteDance Seed Code, Kimi K2.5, GLM 5.1/4.7, DeepSeek V4 Flash/Pro, and GPT-OSS-120b. `ark-code-latest` is now also used as the default and login validation model.
 - Added `antigravityRankingStrategy` and registered it for `google-antigravity` in `DEFAULT_RANKING_STRATEGIES`, so new sessions are routed to OAuth credentials with quota headroom for the requested model backend (lowest relevant `remainingFraction` counter as the sole ranked window, 24h `windowDefaults` matching `daily-cloudcode-pa.googleapis.com` resets). Without it, the existing `antigravityUsageProvider` data never reached credential selection. ([#2198](https://github.com/can1357/oh-my-pi/issues/2198))
 
 ### Changed
