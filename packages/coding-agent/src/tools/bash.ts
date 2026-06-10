@@ -100,28 +100,6 @@ async function saveBashOriginalArtifact(session: ToolSession, originalText: stri
 		return undefined;
 	}
 }
-async function appendBashMinimizerGainFromResult(
-	session: ToolSession,
-	command: string,
-	cwd: string,
-	result: BashResult,
-): Promise<void> {
-	if (!result.minimized) return;
-	try {
-		await appendBashMinimizerGainRecord({
-			command,
-			cwd,
-			sessionCwd: session.cwd,
-			filter: result.minimized.filter,
-			inputBytes: result.minimized.inputBytes,
-			outputBytes: result.minimized.outputBytes,
-			exitCode: result.exitCode ?? null,
-			agentDir: session.settings.getAgentDir(),
-		});
-	} catch (error) {
-		logger.warn("Failed to append bash minimizer gain record", { error });
-	}
-}
 
 async function appendBashMinimizerGain(
 	session: ToolSession,
@@ -638,7 +616,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 								kind: "missed",
 							}),
 					});
-					await appendBashMinimizerGainFromResult(this.session, options.command, options.commandCwd, result);
 					const wallTimeMs = performance.now() - wallTimeStart;
 					const finalResult = this.#buildCompletedResult(result, options.timeoutSec, {
 						requestedTimeoutSec: options.requestedTimeoutSec,
@@ -1136,9 +1113,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							kind: "missed",
 						}),
 				});
-		if (!isInteractiveResult(result)) {
-			await appendBashMinimizerGainFromResult(this.session, command, commandCwd, result);
-		}
 		const wallTimeMs = performance.now() - wallTimeStart;
 		if (result.cancelled) {
 			const out = normalizeResultOutput(result);
