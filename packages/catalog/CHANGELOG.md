@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [15.10.12] - 2026-06-10
+
 ### Added
 
 - Added `grok-composer-2.5-fast` (Cursor "Composer 2.5 Fast") to the xAI Grok OAuth (SuperGrok) catalog: non-reasoning, text-only, 200K context.
@@ -13,6 +15,7 @@
 ### Fixed
 
 - Fixed BytePlus Coding Plan's default `ark-code-latest` alias advertising text-only input even though the plan model accepts images, which prevented screenshot and image-inspection workflows from using the default model.
+- Excluded zero-cost `xai-oauth` subscription entries from the model reference indexes (`buildModelReferenceIndex`, `createReferenceResolver`), so their zero pricing and context-window-sized `maxTokens` cannot outrank paid/public Grok references when resolving custom-provider model identities.
 
 ## [15.10.11] - 2026-06-10
 
