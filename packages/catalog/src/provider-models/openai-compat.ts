@@ -198,8 +198,8 @@ function mapWithBundledReference<TApi extends Api>(
 		id: defaults.id,
 		name,
 		baseUrl: defaults.baseUrl,
-		contextWindow: toPositiveNumber(toNumber(entry.context_length), reference.contextWindow),
-		maxTokens: toPositiveNumber(toNumber(entry.max_completion_tokens), reference.maxTokens),
+		contextWindow: toPositiveNumber(entry.context_length, reference.contextWindow),
+		maxTokens: toPositiveNumber(entry.max_completion_tokens, reference.maxTokens),
 	};
 }
 
@@ -1052,6 +1052,7 @@ const ZHIPU_VISION_PATTERN = /^glm-[45](?:\.\d+)?v(?:-|$)/;
 export interface BytePlusCodingPlanModelManagerConfig {
 	apiKey?: string;
 	baseUrl?: string;
+	fetch?: FetchImpl;
 }
 
 export function byteplusCodingPlanModelManagerOptions(
@@ -1069,11 +1070,10 @@ export function byteplusCodingPlanModelManagerOptions(
 					provider: "byteplus-coding-plan",
 					baseUrl,
 					apiKey,
-					filterModel: (_entry, model) => references.has(model.id),
 					mapModel: (entry, defaults) => {
 						const reference = references.get(defaults.id);
 						if (!reference) {
-							return defaults;
+							return null;
 						}
 						const model = mapWithBundledReference(entry, defaults, reference);
 						return {
@@ -1087,6 +1087,7 @@ export function byteplusCodingPlanModelManagerOptions(
 							},
 						};
 					},
+					fetch: config?.fetch,
 				}),
 		}),
 	};

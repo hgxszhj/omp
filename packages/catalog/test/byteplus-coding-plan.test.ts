@@ -1,24 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
 import { DEFAULT_MODEL_PER_PROVIDER, PROVIDER_DESCRIPTORS } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
-import type { Model } from "@oh-my-pi/pi-catalog/types";
-
-type FetchStub = (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>;
-
-function mockFetch(handler: FetchStub): void {
-	const fetchMock: typeof fetch = Object.assign(
-		async (input: string | URL | Request, init?: RequestInit) => {
-			return handler(input, init);
-		},
-		{ preconnect: fetch.preconnect },
-	);
-
-	vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock);
-}
-
-afterEach(() => {
-	vi.restoreAllMocks();
-});
+import type { FetchImpl, Model } from "@oh-my-pi/pi-catalog/types";
 
 describe("BytePlus Coding Plan catalog provider", () => {
 	it("exposes catalog metadata from the catalog table", () => {
@@ -32,7 +15,7 @@ describe("BytePlus Coding Plan catalog provider", () => {
 
 	it("discovers only curated Coding Plan models from the dedicated endpoint", async () => {
 		let requestedUrl = "";
-		mockFetch(input => {
+		const fetchMock: FetchImpl = async input => {
 			requestedUrl = input instanceof Request ? input.url : String(input);
 			return new Response(
 				JSON.stringify({
@@ -65,10 +48,12 @@ describe("BytePlus Coding Plan catalog provider", () => {
 				}),
 				{ headers: { "content-type": "application/json" } },
 			);
-		});
+		};
 
 		const descriptor = PROVIDER_DESCRIPTORS.find(item => item.providerId === "byteplus-coding-plan");
-		const models = await descriptor?.createModelManagerOptions({ apiKey: "test-key" }).fetchDynamicModels?.();
+		const models = await descriptor
+			?.createModelManagerOptions({ apiKey: "test-key", fetch: fetchMock })
+			.fetchDynamicModels?.();
 		expect(models?.map(item => item.id)).toEqual(["deepseek-v4-pro", "dola-seed-2.0-pro"]);
 		const model = models?.find(item => item.id === "dola-seed-2.0-pro") as Model<"openai-completions"> | undefined;
 		const deepseek = models?.find(item => item.id === "deepseek-v4-pro") as Model<"openai-completions"> | undefined;

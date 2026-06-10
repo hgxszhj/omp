@@ -337,7 +337,7 @@ const BYTEPLUS_CODING_PLAN_MODELS: ReadonlyArray<{
 	},
 ];
 
-function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
+function buildBytePlusCodingPlanStaticSeed(): ModelSpec<"openai-completions">[] {
 	return BYTEPLUS_CODING_PLAN_MODELS.map(model => ({
 		id: model.id,
 		name: model.name,
@@ -356,7 +356,7 @@ function buildBytePlusCodingPlanStaticSeed(): Model<"openai-completions">[] {
 	}));
 }
 
-function applyBytePlusCodingPlanCuratedModels(models: readonly Model[]): Model[] {
+function applyBytePlusCodingPlanCuratedModels(models: readonly ModelSpec[]): ModelSpec[] {
 	const references = new Map(BYTEPLUS_CODING_PLAN_MODELS.map(model => [model.id, model]));
 	return models.flatMap(model => {
 		if (model.provider !== "byteplus-coding-plan") {
