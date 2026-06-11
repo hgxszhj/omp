@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed BytePlus Coding Plan's default `ark-code-latest` alias advertising text-only input even though the plan model accepts images, which prevented screenshot and image-inspection workflows from using the default model.
+
+## [15.11.0] - 2026-06-10
+
+### Fixed
+
+- Fixed `buildModel` so malformed explicit thinking metadata without `efforts` is treated as sparse input and inferred instead of crashing during model resolution ([#2251](https://github.com/can1357/oh-my-pi/issues/2251)).
+
 ## [15.10.12] - 2026-06-10
 
 ### Added
@@ -14,7 +24,6 @@
 
 ### Fixed
 
-- Fixed BytePlus Coding Plan's default `ark-code-latest` alias advertising text-only input even though the plan model accepts images, which prevented screenshot and image-inspection workflows from using the default model.
 - Excluded zero-cost `xai-oauth` subscription entries from the model reference indexes (`buildModelReferenceIndex`, `createReferenceResolver`), so their zero pricing and context-window-sized `maxTokens` cannot outrank paid/public Grok references when resolving custom-provider model identities.
 
 ## [15.10.11] - 2026-06-10
