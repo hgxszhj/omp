@@ -1377,12 +1377,12 @@ export class TUI extends Container {
 		if (this.#appViewportActive) {
 			this.terminal.write(`${APP_VIEWPORT_MOUSE_TRACKING_OFF}\x1b[?1049l`);
 			this.#appViewportActive = false;
-			this.#previousLines = [];
+			this.#previousWindow = [];
 			this.#appViewportPreviousLines = [];
 			this.#appViewportPreviousWidth = 0;
 		}
 		// Leave the alt buffer first so the teardown cursor math below runs against
-		// the restored normal screen (which #previousLines still describes).
+		// the restored normal screen (which #previousWindow still describes).
 		if (this.#altActive) {
 			this.terminal.write(`${MOUSE_TRACKING_OFF}\x1b[?1049l`);
 			setAltScreenActive(false);
@@ -2787,26 +2787,24 @@ export class TUI extends Container {
 		this.#enterAppViewport();
 		this.#imageBudget.beginPass();
 		const contentWidth = Math.max(1, width - 1);
-		const baseLines = this.render(contentWidth);
+		const rawFrame = this.render(contentWidth);
 		if (this.#imageBudget.endPass()) {
 			this.#clearScrollbackOnNextRender = true;
 			this.#appViewportPreviousLines = [];
 		}
-		const visibleOverlayComponents: Component[] = [];
-		for (const entry of this.overlayStack) {
-			if (this.#isOverlayVisible(entry)) visibleOverlayComponents.push(entry.component);
-		}
-		this.#visibleOverlayComponentsThisRender = visibleOverlayComponents;
-		let lines = visibleOverlayComponents.length > 0 ? this.#compositeOverlays(baseLines, width, height) : baseLines;
-		const cursorPos = this.#extractCursorPosition(lines, height);
-		lines = this.#prepareLines(lines, contentWidth, true);
+		if (this.#maybeDeferGhosttyInitialImagePaint()) return;
+
+		let cursorPos: { row: number; col: number } | null = null;
+		const cursorMarkers = this.#frameCursorMarkers;
+		if (cursorMarkers.length > 0) cursorPos = cursorMarkers[cursorMarkers.length - 1]!;
+		const frame = this.#prepareFrame(rawFrame, contentWidth);
 		const imageTransmits = this.#imageBudget.takeTransmits();
 		if (imageTransmits.length > 0) {
 			let transmitBuffer = "";
 			for (const seq of imageTransmits) transmitBuffer += seq;
 			this.terminal.write(transmitBuffer);
 		}
-		this.#emitAppViewportFrame(lines, width, height, cursorPos);
+		this.#emitAppViewportFrame(frame, width, height, cursorPos);
 		this.#clearScrollbackOnNextRender = false;
 		this.#hasEverRendered = true;
 	}
@@ -2817,8 +2815,21 @@ export class TUI extends Container {
 		height: number,
 		cursorPos: { row: number; col: number } | null,
 	): void {
-		const fitted = this.#buildAppViewportLines(lines, width, height);
-		const fittedCursorPos = this.#appViewportCursorPosition(cursorPos, lines.length, height);
+		let fitted = this.#buildAppViewportLines(lines, width, height);
+		let fittedCursorPos = this.#appViewportCursorPosition(cursorPos, lines.length, height);
+		let hasVisibleOverlay = false;
+		for (const entry of this.overlayStack) {
+			if (this.#isOverlayVisible(entry)) {
+				hasVisibleOverlay = true;
+				break;
+			}
+		}
+		if (hasVisibleOverlay) {
+			fitted = this.#compositeOverlaysIntoWindow(fitted, width, height);
+			const overlayMarkers = this.#extractCursorMarkers(fitted);
+			if (overlayMarkers.length > 0) fittedCursorPos = overlayMarkers[0]!;
+			fitted = this.#prepareLinesArray(fitted, width);
+		}
 		if (this.#appViewportPreviousWidth === width && this.#appViewportPreviousLines.length === height) {
 			let same = true;
 			for (let r = 0; r < height; r++) {
@@ -2847,9 +2858,8 @@ export class TUI extends Container {
 		buffer += this.#paintEndSequence;
 		this.terminal.write(buffer);
 		this.#appViewportPreviousLines = fitted;
-		this.#maxLinesRendered = lines.length;
 		this.#appViewportPreviousWidth = width;
-		this.#commit(lines, width, height, 0, cursorControl);
+		this.#commit(lines, fitted, width, height, cursorControl);
 	}
 
 	#writeAppViewportCursor(cursorPos: { row: number; col: number } | null, height: number): void {
