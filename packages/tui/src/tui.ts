@@ -220,7 +220,6 @@ function getAppViewportScrollRegionStart(component: Component): number | undefin
 function getAppViewportScrollRegionEnd(component: Component): number | undefined {
 	return (component as Component & Partial<AppViewportScrollRegion>).getAppViewportScrollRegionEnd?.();
 }
-}
 
 function getNativeScrollbackLiveRegionStart(component: Component): number | undefined {
 	return (component as Component & Partial<NativeScrollbackLiveRegion>).getNativeScrollbackLiveRegionStart?.();
