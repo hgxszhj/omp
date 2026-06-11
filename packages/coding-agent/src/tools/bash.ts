@@ -1136,6 +1136,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 					env: resolvedEnv,
 					artifactPath,
 					artifactId,
+					onChunk: streamTailUpdates(tailBuffer, onUpdate),
 					onMinimizedSave: async (originalText, info) => {
 						savedGainRecorded = true;
 						return await saveBashMinimizedArtifactAndGain(this.session, command, commandCwd, originalText, info);
