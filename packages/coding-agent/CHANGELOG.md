@@ -206,6 +206,10 @@
 - Fixed `tab.screenshot({ save })` ignoring the save path's extension: an explicit `.webp`/`.jpg` destination received hardcoded PNG bytes behind a mismatched name. The full-res capture format is now derived from the save path (`png`/`jpeg`/`webp`, puppeteer-native), and the reported mime type follows the bytes actually written; unknown or missing extensions still capture PNG
 - Fixed an infinite `compaction.strategy: shake` auto-continue loop in thinking-heavy sessions: the post-shake check now uses the provider-anchored trigger metric (instead of a local estimate that undercounts `thinkingSignature` payloads) and only treats pressure as resolved when residual context lands inside an 80% recovery band, so shake reliably falls back to context-full compaction when it cannot create real headroom ([#2275](https://github.com/can1357/oh-my-pi/issues/2275)).
 
+### Fixed
+
+- Fixed `glm-5.1` sessions using the strict hashline edit grammar by default; they now use the tolerant replace edit mode unless the user explicitly configures `edit.mode` or an `edit.modelVariants` override ([#2241](https://github.com/can1357/oh-my-pi/issues/2241)).
+
 ## [15.10.12] - 2026-06-10
 
 ### Added
