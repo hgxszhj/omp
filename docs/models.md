@@ -288,6 +288,17 @@ Runtime discovery fetches models (`GET /models`) and synthesizes model entries w
 
 This path also works for local OpenAI-compatible servers that are not LM Studio. For example, if oMLX is bound to Ollama's usual port, set `LM_STUDIO_BASE_URL=http://127.0.0.1:11434/v1` to discover it through the existing `/v1/models` flow. Running oMLX and Ollama side by side requires assigning a different port to one of them. Do not configure oMLX as `ollama`: Ollama discovery uses native `/api/tags` and `/api/show` endpoints, not OpenAI `/v1/models`.
 
+### Implicit Atomic Chat discovery
+
+If `atomic-chat` is not explicitly configured, registry adds an implicit discoverable provider:
+
+- provider: `atomic-chat`
+- api: `openai-completions`
+- base URL: `ATOMIC_CHAT_BASE_URL` or `http://127.0.0.1:1337/v1`
+- auth mode: keyless (`auth: none` behavior)
+
+Runtime discovery fetches models (`GET /v1/models`) from [Atomic Chat](https://atomic.chat)'s Local API Server. See [providers/atomic-chat.md](./providers/atomic-chat.md).
+
 ### Explicit provider discovery
 
 You can configure discovery yourself:
