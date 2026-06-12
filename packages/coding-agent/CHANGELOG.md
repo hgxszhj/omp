@@ -30,6 +30,7 @@
 - Fixed settings search to rank matching tabs by relevance so exact matches appear before incidental matches
 - Fixed the `/settings` search bar ignoring regular editor hotkeys: the query is now a real single-line input with cursor movement (`←/→`, word jumps, Home/End), word deletion (`Alt+Backspace`, `Ctrl+W`), kill/yank, undo, and paste support
 - Fixed snapcompact `toolResults` imaging confusing models into reporting tool malfunctions: the note prepended to rasterized tool results now tells the model the result is in the PNG frame(s) below and that the image delivery is deliberate, not a tool error, instead of the bare `[Rasterized]` marker
+- Fixed Kitty subagent panes treating typed pre-dispatch send rejections as unknown outcomes; rejected sends now keep the pane connected and restore the draft for retry ([#2347](https://github.com/can1357/oh-my-pi/issues/2347)).
 
 ## [15.11.4] - 2026-06-12
 
@@ -41,6 +42,7 @@
 - Added experimental `snapcompact.systemPrompt` and `snapcompact.toolResults` settings (off by default, `/settings` → Context → Experimental) that render the system prompt and large historical tool results as dense snapcompact PNG frames on vision-capable models to cut token cost. Frames are built per-request in the provider-context transform, cached across turns, capped by a per-provider image budget, and gated on a token-savings estimate — they never reach `session.jsonl`.
 - Added a Personality selector to `/settings` (Model → Prompt): `default` (the previous built-in reply style), `friendly`, `pragmatic`, or `none`. The selected spec renders into a dedicated `<personality>` system-prompt block (extracted from the former `<reply-guidelines>` section) and applies to the live session immediately; subagents always omit the block.
 - Added `mnemopi.polyphonicRecall` and `mnemopi.enhancedRecall` config.yml settings (off by default, `/settings` → Memory → Mnemopi) that enable the mnemopi 4-voice polyphonic recall engine and the tiered query result cache without environment variables; `MNEMOPI_POLYPHONIC_RECALL` / `MNEMOPI_ENHANCED_RECALL` still override the configured values when set ([#2323](https://github.com/can1357/oh-my-pi/issues/2323)).
+- Added opt-in Kitty subagent panes for npm/Bun installs: up to four current-generation direct `task` children can open child-bound transcript/prompt views while Agent Hub remains the full fallback; the shipped custom authorization policy, one-shot handoff, and setup guide keep the integration local, bounded, and reversible.
 
 ### Changed
 
