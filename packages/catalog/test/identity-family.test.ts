@@ -5,6 +5,7 @@ import {
 	isKimiModelId,
 	isMinimaxM2FamilyModelId,
 	isOpenAIGptOssModelId,
+	modelFamilyToken,
 	supportsAdaptiveThinkingDisplay,
 } from "@oh-my-pi/pi-catalog/identity";
 
@@ -104,5 +105,30 @@ describe("isOpenAIGptOssModelId", () => {
 		expect(isOpenAIGptOssModelId("gpt-4.1-mini")).toBe(false);
 		expect(isOpenAIGptOssModelId("oss-llm")).toBe(false);
 		expect(isOpenAIGptOssModelId("MiniMax-M2.7")).toBe(false);
+	});
+});
+
+describe("modelFamilyToken", () => {
+	test("groups point releases within a vendor and separates across vendors", () => {
+		expect(modelFamilyToken("claude-opus-4-7")).toBe("anthropic");
+		expect(modelFamilyToken("claude-opus-4-8")).toBe("anthropic");
+		expect(modelFamilyToken("claude-opus-4-7")).toBe(modelFamilyToken("claude-opus-4-8"));
+		expect(modelFamilyToken("gpt-5.4")).toBe("openai");
+		expect(modelFamilyToken("gemini-3-pro")).toBe("gemini");
+		expect(modelFamilyToken("claude-opus-4-8")).not.toBe(modelFamilyToken("gpt-5.4"));
+	});
+
+	test("folds aggregator mirrors and namespace prefixes onto the lineage", () => {
+		expect(modelFamilyToken("anthropic/claude-opus-4.8")).toBe("anthropic");
+		expect(modelFamilyToken("openrouter/anthropic/claude-opus-4-8")).toBe("anthropic");
+	});
+
+	test("classifies non-first-party families", () => {
+		expect(modelFamilyToken("moonshotai/kimi-k2")).toBe("kimi");
+		expect(modelFamilyToken("qwen/qwen3-coder")).toBe("qwen");
+	});
+
+	test("returns an empty token for unclassifiable ids so callers fall back to provider", () => {
+		expect(modelFamilyToken("some-unknown-model")).toBe("");
 	});
 });
