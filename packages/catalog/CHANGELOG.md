@@ -25,6 +25,7 @@
 
 ### Fixed
 
+- Fixed the default \`baseUrl\` for \`google-antigravity\` provider models, routing requests to the primary daily endpoint (\`https://daily-cloudcode-pa.googleapis.com\`) instead of the unstable developer sandbox endpoint (\`https://daily-cloudcode-pa.sandbox.googleapis.com\`).
 - Filled missing `contextWindow` and `maxTokens` in generated `models.json` for proxy/reseller variants by inheriting limits from canonical-family and segment-reference models
 - Ignored zero-cost `x-ai` subscription entries as reference sources when backfilling limits so inflated values are not propagated
 - Fixed the model cache opening with `PRAGMA journal_mode=WAL` before `PRAGMA busy_timeout`, so concurrent omp startups could crash inside `getDb()` on `SQLITE_BUSY` during WAL recovery instead of waiting through the transient lock. The busy handler is now installed before the first lock-taking statement ([#2421](https://github.com/can1357/oh-my-pi/issues/2421)).
