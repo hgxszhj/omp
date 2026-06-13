@@ -117,4 +117,73 @@ describe("AgentSession magic keyword settings", () => {
 		expect(session.thinkingLevel).toBe(Effort.Low);
 		expect(session.autoResolvedThinkingLevel()).toBe(Effort.Low);
 	});
+
+	it("injects the workflowz-mode context every turn while the mode is active", async () => {
+		const created = await createMagicKeywordSession(root);
+		session = created.session;
+		authStorage = created.authStorage;
+		session.setWorkflowzModeEnabled(true);
+		const promptSpy = vi.spyOn(session.agent, "prompt").mockResolvedValue(undefined);
+
+		await session.prompt("do the thing");
+
+		const promptMessages = promptSpy.mock.calls[0]![0] as unknown as Array<{ customType?: string; content?: string }>;
+		const modeContext = promptMessages.filter(message => message.customType === "workflowz-mode-context");
+		expect(modeContext).toHaveLength(1);
+		expect(modeContext[0]!.content).toContain("Workflowz mode is active");
+		expect(modeContext[0]!.content).toContain("parallel(");
+	});
+
+	it("does not duplicate the workflow notice when the keyword is typed while the mode is active", async () => {
+		const created = await createMagicKeywordSession(root);
+		session = created.session;
+		authStorage = created.authStorage;
+		session.setWorkflowzModeEnabled(true);
+		const promptSpy = vi.spyOn(session.agent, "prompt").mockResolvedValue(undefined);
+
+		await session.prompt("please workflowz this rollout");
+
+		const promptMessages = promptSpy.mock.calls[0]![0] as unknown as Array<{ customType?: string }>;
+		const types = promptMessages.map(message => message.customType).filter(Boolean);
+		expect(types).toContain("workflowz-mode-context");
+		expect(types).not.toContain("workflow-notice");
+		expect(types.filter(type => type === "workflowz-mode-context")).toHaveLength(1);
+	});
+
+	it("queues the workflowz-mode context for steer/follow-up turns while streaming", async () => {
+		const created = await createMagicKeywordSession(root);
+		session = created.session;
+		authStorage = created.authStorage;
+		session.setWorkflowzModeEnabled(true);
+		(session.agent.state as { isStreaming: boolean }).isStreaming = true;
+		const customSpy = vi.spyOn(session, "sendCustomMessage");
+
+		await session.prompt("do the thing", { streamingBehavior: "steer" });
+
+		const queued = customSpy.mock.calls
+			.map(call => call[0])
+			.filter(message => message.customType === "workflowz-mode-context");
+		expect(queued).toHaveLength(1);
+		expect(String(queued[0]!.content)).toContain("parallel(");
+	});
+
+	it("queues the workflowz-mode context for custom prompts while streaming", async () => {
+		const created = await createMagicKeywordSession(root);
+		session = created.session;
+		authStorage = created.authStorage;
+		session.setWorkflowzModeEnabled(true);
+		(session.agent.state as { isStreaming: boolean }).isStreaming = true;
+		const customSpy = vi.spyOn(session, "sendCustomMessage");
+
+		await session.promptCustomMessage(
+			{ customType: "user-note", content: "do the thing", display: false, attribution: "user" },
+			{ streamingBehavior: "steer" },
+		);
+
+		const queued = customSpy.mock.calls
+			.map(call => call[0])
+			.filter(message => message.customType === "workflowz-mode-context");
+		expect(queued).toHaveLength(1);
+		expect(String(queued[0]!.content)).toContain("parallel(");
+	});
 });
