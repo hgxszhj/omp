@@ -41,6 +41,7 @@ import { parallelProvider } from "./parallel";
 import { perplexityProvider } from "./perplexity";
 import { qianfanProvider } from "./qianfan";
 import { qwenPortalProvider } from "./qwen-portal";
+import { requestyProvider } from "./requesty";
 import { syntheticProvider } from "./synthetic";
 import { tavilyProvider } from "./tavily";
 import { togetherProvider } from "./together";
@@ -101,6 +102,7 @@ const ALL = [
 	huggingfaceProvider,
 	perplexityProvider,
 	qianfanProvider,
+	requestyProvider,
 	veniceProvider,
 	syntheticProvider,
 	nanogptProvider,

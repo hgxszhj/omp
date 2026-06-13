@@ -2858,6 +2858,85 @@ export function anthropicModelManagerOptions(
 }
 
 // ---------------------------------------------------------------------------
+// 25. Requesty
+// ---------------------------------------------------------------------------
+
+export interface RequestyModelManagerConfig {
+	apiKey?: string;
+	baseUrl?: string;
+	fetch?: FetchImpl;
+}
+
+// OMP uses "minimal" and "xhigh"; Requesty documents "min"/"max" for those ends.
+// "low"/"medium"/"high" are accepted unchanged.
+const REQUESTY_REASONING_EFFORT_MAP = { minimal: "min", xhigh: "max" } as const;
+
+export function requestyModelManagerOptions(
+	config?: RequestyModelManagerConfig,
+): ModelManagerOptions<"openai-completions"> {
+	const apiKey = config?.apiKey;
+	const baseUrl = config?.baseUrl ?? "https://router.requesty.ai/v1";
+	return {
+		providerId: "requesty",
+		dynamicModelsAuthoritative: true,
+		fetchDynamicModels: () =>
+			fetchOpenAICompatibleModels({
+				api: "openai-completions",
+				provider: "requesty",
+				baseUrl,
+				apiKey,
+				filterModel: (entry: OpenAICompatibleModelRecord) =>
+					// api and supports_tool_calling are Requesty extensions; absent means
+					// standard OpenAI-style entry (chat, unknown capability) — include it.
+					(entry.api == null || entry.api === "chat") && entry.supports_tool_calling !== false,
+				mapModel: (
+					entry: OpenAICompatibleModelRecord,
+					defaults: ModelSpec<"openai-completions">,
+				): ModelSpec<"openai-completions"> => {
+					const inputPrice =
+						typeof entry.input_price === "number" ? entry.input_price * 1_000_000 : defaults.cost.input;
+					const outputPrice =
+						typeof entry.output_price === "number" ? entry.output_price * 1_000_000 : defaults.cost.output;
+					const supportsCaching = entry.supports_caching === true;
+					const cacheReadPrice =
+						supportsCaching && typeof entry.cached_price === "number" ? entry.cached_price * 1_000_000 : 0;
+					const cacheWritePrice =
+						supportsCaching && typeof entry.caching_price === "number" ? entry.caching_price * 1_000_000 : 0;
+					const contextWindow =
+						typeof entry.context_window === "number" && entry.context_window > 0
+							? entry.context_window
+							: defaults.contextWindow;
+					const maxTokens =
+						typeof entry.max_output_tokens === "number" && entry.max_output_tokens > 0
+							? entry.max_output_tokens
+							: defaults.maxTokens;
+					const supportsVision = entry.supports_vision === true;
+					const supportsReasoning = entry.supports_reasoning === true;
+					return {
+						...defaults,
+						reasoning: supportsReasoning,
+						input: supportsVision ? ["text", "image"] : ["text"],
+						contextWindow,
+						maxTokens,
+						cost: {
+							input: inputPrice,
+							output: outputPrice,
+							cacheRead: cacheReadPrice,
+							cacheWrite: cacheWritePrice,
+						},
+						compat: {
+							...defaults.compat,
+							reasoningEffortMap: REQUESTY_REASONING_EFFORT_MAP,
+							maxTokensField: "max_tokens",
+						},
+					};
+				},
+				fetch: config?.fetch,
+			}),
+	};
+}
+
+// ---------------------------------------------------------------------------
 // Models.dev provider descriptors for generate-models.ts
 // ---------------------------------------------------------------------------
 
