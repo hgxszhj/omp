@@ -1965,6 +1965,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			sessionManager,
 			modelRegistry,
 			() => (hasSession ? createSessionMemoryRuntimeContext(session, agentDir, cwd) : undefined),
+			settings,
+			() => agent?.telemetry,
 		);
 
 		credentialDisabledTarget = extensionRunner;

@@ -17,9 +17,11 @@ import type {
 import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
 import type {
 	Api,
+	AssistantMessage,
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
 	Context,
+	Effort,
 	ImageContent,
 	Model,
 	ModelSpec,
@@ -293,6 +295,55 @@ export interface CompactOptions {
 // surface (model registry, system prompt, shutdown, full session manager
 // access). Field overlap is incidental; merging into a base would require
 // hooks to widen their public contract.
+/**
+ * Read-only model query facade exposed at `ctx.models`. Lets an extension select a
+ * model the same way core does — list authenticated models, read the session model,
+ * resolve a model string or role alias, and compare model families — without reaching
+ * into the mutable registry or re-implementing matching/family heuristics.
+ */
+export interface ExtensionModelQuery {
+	/** Authenticated models available this session (the same set `--model` selection sees). */
+	list(): Model[];
+	/** The current session model, if one is set. */
+	current(): Model | undefined;
+	/**
+	 * Resolve a model string (`provider/id`, bare id) or role alias (`pi/slow`, a
+	 * configured role) to a Model, using the same settings-backed aliases and match
+	 * preferences as core selection. Thinking/routing suffixes are accepted and resolved
+	 * to the base model (pass effort separately). Returns undefined when nothing matches.
+	 */
+	resolve(spec: string): Model | undefined;
+	/**
+	 * Opaque lineage token for "are these the same family?" comparisons — every Claude
+	 * point release shares a token, Claude and GPT differ. Backed by catalog canonical
+	 * identity. Compare it; do not persist it (the vocabulary tracks new releases).
+	 */
+	family(model: Model): string;
+	/**
+	 * Run a one-shot completion against a chosen model on its OWN context. The
+	 * request is never appended to session history — distinct from `pi.sendMessage`,
+	 * which injects into the live conversation. Credentials and telemetry are resolved
+	 * through core. Resolves with the model's `AssistantMessage` (inspect `stopReason`
+	 * for provider-level errors/aborts); rejects on credential/transport/setup failures.
+	 *
+	 * `request.tools` are model tool *schemas* for structured output (e.g. a forced
+	 * `submit` call), not OMP tools to execute.
+	 *
+	 * @param model A `Model`, or a string/role spec resolved via {@link resolve}.
+	 */
+	complete(model: Model | string, request: Context, options?: ExtensionCompleteOptions): Promise<AssistantMessage>;
+}
+
+/** Options for {@link ExtensionModelQuery.complete}. */
+export interface ExtensionCompleteOptions {
+	/** Reasoning effort for the call (on models that support thinking). */
+	effort?: Effort;
+	/** Force a specific tool call — e.g. `{ type: "tool", name: "submit" }` for structured output. */
+	toolChoice?: SimpleStreamOptions["toolChoice"];
+	/** Abort signal; honored by the underlying request. */
+	signal?: AbortSignal;
+}
+
 export interface ExtensionContext {
 	/** UI methods for user interaction */
 	ui: ExtensionUIContext;
@@ -310,6 +361,8 @@ export interface ExtensionContext {
 	modelRegistry: ModelRegistry;
 	/** Current model (may be undefined) */
 	model: Model | undefined;
+	/** Read-only model query facade: list / current / resolve / family. */
+	models: ExtensionModelQuery;
 	/** Whether the agent is idle (not streaming) */
 	isIdle(): boolean;
 	/** Abort the current agent operation */
