@@ -113,9 +113,6 @@ function formatProfileAsMarkdown(profileJson: string): string {
  * Returns a session that can be stopped to get the profile data.
  */
 export async function startCpuProfile(): Promise<ProfilerSession> {
-	const v8 = await import("node:v8");
-	v8.setFlagsFromString("--allow-natives-syntax");
-
 	const { Session } = await import("node:inspector/promises");
 	const session = new Session();
 	session.connect();
