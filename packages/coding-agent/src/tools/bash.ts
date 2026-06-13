@@ -26,6 +26,7 @@ import { truncateForPrompt } from "./approval";
 import { applyBashFixups } from "./bash-command-fixup";
 import { type BashInteractiveResult, runInteractiveBashPty } from "./bash-interactive";
 import { checkBashInterception } from "./bash-interceptor";
+import { appendBashMinimizerGainRecord, inferBashMinimizerMissedFilter } from "./bash-minimizer-gain";
 import { canUseInteractiveBashPty } from "./bash-pty-selection";
 import { expandInternalUrls, type InternalUrlExpansionOptions } from "./bash-skill-urls";
 import { invalidateGithubCacheForBashCommand } from "./gh-cache-invalidation";
@@ -98,6 +99,65 @@ async function saveBashOriginalArtifact(session: ToolSession, originalText: stri
 	} catch {
 		return undefined;
 	}
+}
+
+async function appendBashMinimizerGain(
+	session: ToolSession,
+	command: string,
+	cwd: string,
+	info: {
+		filter: string;
+		inputBytes: number;
+		outputBytes: number;
+		exitCode: number | null;
+		kind?: "saved" | "missed";
+	},
+): Promise<void> {
+	try {
+		await appendBashMinimizerGainRecord({
+			command,
+			cwd,
+			sessionCwd: session.cwd,
+			filter: info.filter,
+			inputBytes: info.inputBytes,
+			outputBytes: info.outputBytes,
+			exitCode: info.exitCode,
+			kind: info.kind,
+			agentDir: session.settings.getAgentDir(),
+		});
+	} catch (error) {
+		logger.warn("Failed to append bash minimizer gain record", { error });
+	}
+}
+async function appendBashMinimizerGainFromResult(
+	session: ToolSession,
+	command: string,
+	cwd: string,
+	result: BashResult,
+): Promise<void> {
+	// When the minimizer didn't save (e.g. output was already small, or the filter
+	// didn't match), record a missed gain entry so we still have telemetry.
+	const exitCode = result.exitCode;
+	const outputBytes = Buffer.byteLength(result.output || "", "utf-8");
+	await appendBashMinimizerGain(session, command, cwd, {
+		filter: inferBashMinimizerMissedFilter(command),
+		inputBytes: 0,
+		outputBytes,
+		exitCode: exitCode ?? null,
+		kind: "missed",
+	});
+}
+
+async function saveBashMinimizedArtifactAndGain(
+	session: ToolSession,
+	command: string,
+	cwd: string,
+	originalText: string,
+	info: { filter: string; inputBytes: number; outputBytes: number; exitCode: number | null },
+): Promise<string | undefined> {
+	const artifactId = await saveBashOriginalArtifact(session, originalText);
+	await appendBashMinimizerGain(session, command, cwd, info);
+	return artifactId;
 }
 
 const bashSchemaBase = z.object({
@@ -556,6 +616,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			async ({ jobId, signal: runSignal, reportProgress }) => {
 				const { path: artifactPath, id: artifactId } = (await this.session.allocateOutputArtifact?.("bash")) ?? {};
 				const tailBuffer = new TailBuffer(DEFAULT_MAX_BYTES);
+				let savedGainRecorded = false;
 				const wallTimeStart = performance.now();
 				try {
 					const result = await executeBash(options.command, {
@@ -571,8 +632,28 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							latestText = tailBuffer.text();
 							void reportProgress(latestText, { async: { state: "running", jobId, type: "bash" } });
 						},
-						onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
+						onMinimizedSave: async (originalText, info) => {
+							savedGainRecorded = true;
+							return await saveBashMinimizedArtifactAndGain(
+								this.session,
+								options.command,
+								options.commandCwd,
+								originalText,
+								info,
+							);
+						},
+						onUnminimizedOutput: info =>
+							appendBashMinimizerGain(this.session, options.command, options.commandCwd, {
+								filter: inferBashMinimizerMissedFilter(options.command),
+								inputBytes: info.outputBytes,
+								outputBytes: info.outputBytes,
+								exitCode: info.exitCode,
+								kind: "missed",
+							}),
 					});
+					if (!savedGainRecorded) {
+						await appendBashMinimizerGainFromResult(this.session, options.command, options.commandCwd, result);
+					}
 					const wallTimeMs = performance.now() - wallTimeStart;
 					const finalResult = await this.#buildCompletedResult(result, options.timeoutSec, {
 						requestedTimeoutSec: options.requestedTimeoutSec,
@@ -1039,6 +1120,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		if (pty && !interactiveUi) {
 			pendingNotices.push("pty requested but unavailable in this environment; ran without a terminal");
 		}
+		let savedGainRecorded = false;
 		const wallTimeStart = performance.now();
 		const result: BashResult | BashInteractiveResult = interactiveUi
 			? await runInteractiveBashPty(interactiveUi, {
@@ -1059,8 +1141,22 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 					artifactPath,
 					artifactId,
 					onChunk: streamTailUpdates(tailBuffer, onUpdate),
-					onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
+					onMinimizedSave: async (originalText, info) => {
+						savedGainRecorded = true;
+						return await saveBashMinimizedArtifactAndGain(this.session, command, commandCwd, originalText, info);
+					},
+					onUnminimizedOutput: info =>
+						appendBashMinimizerGain(this.session, command, commandCwd, {
+							filter: inferBashMinimizerMissedFilter(command),
+							inputBytes: info.outputBytes,
+							outputBytes: info.outputBytes,
+							exitCode: info.exitCode,
+							kind: "missed",
+						}),
 				});
+		if (!isInteractiveResult(result) && !savedGainRecorded) {
+			await appendBashMinimizerGainFromResult(this.session, command, commandCwd, result);
+		}
 		const wallTimeMs = performance.now() - wallTimeStart;
 		if (result.cancelled) {
 			const out = normalizeResultOutput(result);
