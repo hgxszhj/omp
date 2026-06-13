@@ -128,7 +128,7 @@ import {
 	type ResolvedModelRoleValue,
 	resolveModelRoleValue,
 } from "../config/model-resolver";
-import { MODEL_ROLE_IDS } from "../config/model-roles";
+import { MODEL_FALLBACK_ROLE_IDS } from "../config/model-roles";
 import { expandPromptTemplate, type PromptTemplate } from "../config/prompt-templates";
 import type { Settings, SkillsSettings } from "../config/settings";
 import { onAppendOnlyModeChanged } from "../config/settings";
@@ -7521,7 +7521,7 @@ export class AgentSession {
 		// like remote compaction endpoints. Role-based candidates only kick in
 		// as auth fallbacks when the current model has no usable credentials.
 		addCandidate(currentModel);
-		for (const role of MODEL_ROLE_IDS) {
+		for (const role of MODEL_FALLBACK_ROLE_IDS) {
 			addCandidate(this.#resolveRoleModelFull(role, availableModels, currentModel).model);
 		}
 

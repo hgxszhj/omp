@@ -9,6 +9,7 @@ import {
 	parseModelString,
 	resolveAgentModelPatterns,
 	resolveCliModel,
+	resolveModelFromSettings,
 	resolveModelFromString,
 	resolveModelOverride,
 	resolveModelRoleValue,
@@ -468,6 +469,17 @@ describe("resolveModelRoleValue", () => {
 		expect(result.thinkingLevel).toBeUndefined();
 		expect(result.explicitThinkingLevel).toBe(false);
 		expect(result.warning).toBeUndefined();
+	});
+
+	test("does not use secondopinion as a generic fallback role", () => {
+		const settings = {
+			getModelRole: (role: string) => (role === "secondopinion" ? "openai/gpt-4o" : undefined),
+		} as Settings;
+
+		const result = resolveModelFromSettings({ settings, availableModels: allModels });
+
+		expect(result?.provider).toBe("anthropic");
+		expect(result?.id).toBe("claude-sonnet-4-5");
 	});
 
 	test("splits direct comma fallback chains before parsing thinking selectors", () => {
