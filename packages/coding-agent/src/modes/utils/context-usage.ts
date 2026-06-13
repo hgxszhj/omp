@@ -84,8 +84,8 @@ export function estimateToolSchemaTokens(
  */
 export function computeNonMessageTokens(session: AgentSession): number {
 	const systemPromptParts = session.systemPrompt ?? EMPTY_STRING_PARTS;
-	const tools = session.agent?.state?.tools ?? EMPTY_TOOLS;
-	return countTokens(systemPromptParts) + estimateToolSchemaTokens(tools);
+	const providerTools = session.finalizeProviderToolsForContext(session.agent?.state?.tools ?? EMPTY_TOOLS);
+	return countTokens(systemPromptParts) + estimateToolSchemaTokens(providerTools ?? []);
 }
 
 /**
@@ -101,7 +101,8 @@ function computeNonMessageBreakdown(session: AgentSession): {
 	systemPromptTokens: number;
 } {
 	const skillsTokens = estimateSkillsTokens(session.skills ?? []);
-	const toolsTokens = estimateToolSchemaTokens(session.agent?.state?.tools ?? []);
+	const providerTools = session.finalizeProviderToolsForContext(session.agent?.state?.tools ?? []);
+	const toolsTokens = estimateToolSchemaTokens(providerTools ?? []);
 	const systemPromptParts = session.systemPrompt ?? [];
 	const systemContextTokens = countTokens(systemPromptParts.slice(1));
 	const systemPromptTokens = Math.max(0, countTokens(systemPromptParts[0] ?? "") - skillsTokens);

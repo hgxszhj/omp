@@ -79,6 +79,7 @@ import type {
 	ServiceTier,
 	SimpleStreamOptions,
 	TextContent,
+	Tool,
 	ToolCall,
 	ToolChoice,
 	Usage,
@@ -198,12 +199,7 @@ import planModeToolDecisionReminderPrompt from "../prompts/system/plan-mode-tool
 };
 import ttsrInterruptTemplate from "../prompts/system/ttsr-interrupt.md" with { type: "text" };
 import ttsrToolReminderTemplate from "../prompts/system/ttsr-tool-reminder.md" with { type: "text" };
-import {
-	deobfuscateSessionContext,
-	obfuscateProviderContext,
-	obfuscateProviderTools,
-	type SecretObfuscator,
-} from "../secrets/obfuscator";
+import { deobfuscateSessionContext, obfuscateProviderContext, type SecretObfuscator } from "../secrets/obfuscator";
 import { invalidateHostMetadata } from "../ssh/connection-manager";
 import {
 	AUTO_THINKING,
@@ -227,6 +223,8 @@ import {
 } from "../tool-discovery/tool-index";
 import { assertEditableFile } from "../tools/auto-generated-guard";
 import type { CheckpointState } from "../tools/checkpoint";
+import { compactProviderContext } from "../tools/compact-provider-tools";
+import { finalizeProviderToolDefinitions } from "../tools/finalize-provider-tools";
 import { outputMeta } from "../tools/output-meta";
 import { normalizeLocalScheme, resolveToCwd } from "../tools/path-utils";
 import { isAutoQaEnabled } from "../tools/report-tool-issue";
@@ -3309,6 +3307,14 @@ export class AgentSession {
 	/** Current model (may be undefined if not yet selected) */
 	get model(): Model | undefined {
 		return this.agent.state.model;
+	}
+
+	/** Provider-visible tool definitions for context estimates and side requests. */
+	finalizeProviderToolsForContext(tools: Tool[] | undefined): Tool[] | undefined {
+		return finalizeProviderToolDefinitions(tools, {
+			obfuscator: this.#obfuscator,
+			compactMode: this.settings.get("tools.compactProviderDefinitions"),
+		});
 	}
 
 	/** Effective thinking level applied to the agent (the resolved level when `auto`). */
@@ -6670,7 +6676,7 @@ export class AgentSession {
 				this.#modelRegistry.resolver(model, this.sessionId),
 				{
 					systemPrompt: this.#obfuscateForProvider(this.#baseSystemPrompt),
-					tools: obfuscateProviderTools(this.#obfuscator, this.agent.state.tools),
+					tools: this.finalizeProviderToolsForContext(this.agent.state.tools),
 					customInstructions: this.#obfuscateTextForProvider(customInstructions),
 					convertToLlm: messages => this.#convertToLlmForSideRequest(messages),
 					initiatorOverride: "agent",
@@ -9451,7 +9457,10 @@ export class AgentSession {
 		let providerReplyText = "";
 		let emittedReplyText = "";
 		let assistantMessage: AssistantMessage | undefined;
-		const stream = streamSimple(model, obfuscateProviderContext(this.#obfuscator, context), options);
+		let ephemeralContext = obfuscateProviderContext(this.#obfuscator, context);
+		const compactMode = this.settings.get("tools.compactProviderDefinitions");
+		if (compactMode !== "off") ephemeralContext = compactProviderContext(ephemeralContext, compactMode);
+		const stream = streamSimple(model, ephemeralContext, options);
 		for await (const event of stream) {
 			if (event.type === "text_delta") {
 				providerReplyText += event.delta;

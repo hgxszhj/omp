@@ -188,6 +188,7 @@ import {
 	WriteTool,
 	warmupLspServers,
 } from "./tools";
+import { compactProviderContext } from "./tools/compact-provider-tools";
 import { ToolContextStore } from "./tools/context";
 import { getImageGenTools } from "./tools/image-gen";
 import { wrapToolWithMetaNotice } from "./tools/output-meta";
@@ -2349,14 +2350,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 						shape: settings.get("snapcompact.shape"),
 					})
 				: undefined;
-		const transformProviderContext =
-			obfuscator || snapcompactInline
-				? (context: Context, transformModel: Model): Context => {
-						let transformed = obfuscator ? obfuscateProviderContext(obfuscator, context) : context;
-						if (snapcompactInline) transformed = snapcompactInline.transform(transformed, transformModel);
-						return transformed;
-					}
-				: undefined;
+		const transformProviderContext = (context: Context, transformModel: Model): Context => {
+			let transformed = obfuscator ? obfuscateProviderContext(obfuscator, context) : context;
+			if (snapcompactInline) transformed = snapcompactInline.transform(transformed, transformModel);
+			const compactMode = settings.get("tools.compactProviderDefinitions");
+			if (compactMode !== "off") transformed = compactProviderContext(transformed, compactMode);
+			return transformed;
+		};
 		const onPayload = async (payload: unknown, _model?: Model) => {
 			return await extensionRunner.emitBeforeProviderRequest(payload);
 		};
