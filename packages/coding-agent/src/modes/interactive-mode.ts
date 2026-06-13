@@ -394,6 +394,9 @@ export class InteractiveMode implements InteractiveModeContext {
 	lastLeftTapTime = 0;
 	shutdownRequested = false;
 	#isShuttingDown = false;
+	#rightInfoBlocks: string[][] = [];
+	#staticRightInfoProvider = (): readonly (readonly string[])[] => this.#rightInfoBlocks;
+	#rightInfoProvider = this.#staticRightInfoProvider;
 	hookSelector: HookSelectorComponent | undefined = undefined;
 	hookInput: HookInputComponent | undefined = undefined;
 	hookEditor: HookEditorComponent | undefined = undefined;
@@ -604,6 +607,26 @@ export class InteractiveMode implements InteractiveModeContext {
 		welcome?.playIntro(() => this.ui.requestComponentRender(welcome));
 	}
 
+	setRightInfo(blocks: string[][] | (() => readonly (readonly string[])[]) | undefined): void {
+		if (typeof blocks === "function") {
+			this.#rightInfoProvider = blocks;
+			this.ui.requestRender();
+			return;
+		}
+		const next = blocks ?? [];
+		const changed =
+			this.#rightInfoProvider !== this.#staticRightInfoProvider ||
+			next.length !== this.#rightInfoBlocks.length ||
+			next.some((block, i) => {
+				const prev = this.#rightInfoBlocks[i];
+				return !prev || block.length !== prev.length || block.some((l, j) => l !== prev[j]);
+			});
+		if (!changed) return;
+		this.#rightInfoBlocks = next;
+		this.#rightInfoProvider = this.#staticRightInfoProvider;
+		this.ui.requestRender();
+	}
+
 	async init(options: InteractiveModeInitOptions = {}): Promise<void> {
 		if (this.isInitialized) return;
 
@@ -643,9 +666,14 @@ export class InteractiveMode implements InteractiveModeContext {
 		const startupQuiet = settings.get("startup.quiet");
 		this.#welcomeComponent = undefined;
 
+		// Static startup content (warnings, welcome, changelog) lives in one
+		// container so the right-side panel row range can include it: the panel
+		// anchors at the very top, beside the welcome text.
+		const mainContent = new Container();
+
 		for (const warning of this.session.configWarnings) {
-			this.ui.addChild(new Text(theme.fg("warning", `Warning: ${warning}`), 1, 0));
-			this.ui.addChild(new Spacer(1));
+			mainContent.addChild(new Text(theme.fg("warning", `Warning: ${warning}`), 1, 0));
+			mainContent.addChild(new Spacer(1));
 		}
 
 		if (!startupQuiet) {
@@ -659,32 +687,39 @@ export class InteractiveMode implements InteractiveModeContext {
 			);
 
 			// Setup UI layout
-			this.ui.addChild(new Spacer(1));
-			this.ui.addChild(this.#welcomeComponent);
-			this.ui.addChild(new Spacer(1));
+			mainContent.addChild(new Spacer(1));
+			mainContent.addChild(this.#welcomeComponent);
+			mainContent.addChild(new Spacer(1));
 			if (!options.suppressWelcomeIntro) {
 				this.playWelcomeIntro();
 			}
 
 			// Add changelog if provided
 			if (this.#changelogMarkdown) {
-				this.ui.addChild(new DynamicBorder());
+				mainContent.addChild(new DynamicBorder());
 				if (settings.get("collapseChangelog")) {
 					const versionMatch = this.#changelogMarkdown.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/);
 					const latestVersion = versionMatch ? versionMatch[1] : this.#version;
 					const condensedText = `Updated to v${latestVersion}. Use ${theme.bold("/changelog")} to view full changelog.`;
-					this.ui.addChild(new Text(condensedText, 1, 0));
+					mainContent.addChild(new Text(condensedText, 1, 0));
 				} else {
-					this.ui.addChild(new Text(theme.bold(theme.fg("accent", "What's New")), 1, 0));
-					this.ui.addChild(new Spacer(1));
-					this.ui.addChild(new Markdown(this.#changelogMarkdown.trim(), 1, 0, getMarkdownTheme()));
-					this.ui.addChild(new Spacer(1));
+					mainContent.addChild(new Text(theme.bold(theme.fg("accent", "What's New")), 1, 0));
+					mainContent.addChild(new Spacer(1));
+					mainContent.addChild(new Markdown(this.#changelogMarkdown.trim(), 1, 0, getMarkdownTheme()));
+					mainContent.addChild(new Spacer(1));
 				}
-				this.ui.addChild(new DynamicBorder());
+				mainContent.addChild(new DynamicBorder());
 			}
 		}
 
+		this.ui.addChild(mainContent);
 		this.ui.addChild(this.chatContainer);
+		// Right-side widget blocks are composited by the TUI engine into the
+		// visible window, restricted to rows owned by these two roots: the
+		// transcript stays a directly reusable root child (scoped renders and the
+		// native scrollback protocol keep working), and the panel can never
+		// overlap the bottom chrome or rows committed to scrollback.
+		this.ui.setRightPanel(() => this.#rightInfoProvider(), [mainContent, this.chatContainer]);
 		this.ui.addChild(this.pendingMessagesContainer);
 		this.ui.addChild(this.statusContainer);
 		this.ui.addChild(this.todoContainer);
@@ -3477,6 +3512,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	// Hook UI methods
 	initHooksAndCustomTools(): Promise<void> {
 		return this.#extensionUiController.initHooksAndCustomTools();
+	}
+
+	reloadHooksAndCustomTools(): Promise<void> {
+		return this.#extensionUiController.reloadHooksAndCustomTools();
 	}
 
 	emitCustomToolSessionEvent(

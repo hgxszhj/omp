@@ -28,6 +28,7 @@ import type {
 	Static,
 	TextContent,
 	TSchema,
+	UsageReport,
 } from "@oh-my-pi/pi-ai";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@oh-my-pi/pi-ai/oauth/types";
 import type { AutocompleteItem, Component, EditorTheme, KeyId, TUI } from "@oh-my-pi/pi-tui";
@@ -148,15 +149,31 @@ export interface ExtensionUIDialogOptions {
 /** Raw terminal input listener for extensions. */
 export type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
 
-export type WidgetPlacement = "aboveEditor" | "belowEditor";
-
+export type WidgetPlacement = "aboveEditor" | "belowEditor" | "rightEditor";
 export interface ExtensionWidgetOptions {
 	placement?: WidgetPlacement;
+	/**
+	 * Placement priority for `rightEditor` widgets when the negative space cannot
+	 * fit every panel. Lower numbers are placed first (claim space first). Widgets
+	 * without a priority fall back to ascending height (shortest first), so the
+	 * smallest, always-present panels stay visible and the tallest hide first.
+	 */
+	priority?: number;
+}
+
+/**
+ * Optional independently placeable sub-block for `rightEditor` widgets.
+ * Each block is hidden or shown as a unit when the negative space is tight.
+ */
+export interface ExtensionWidgetBlock {
+	id?: string;
+	lines: string[];
+	priority?: number;
 }
 
 export type ExtensionUiComponent = Component & { dispose?(): void };
 export type ExtensionUiComponentFactory = (tui: TUI, theme: Theme) => ExtensionUiComponent;
-export type ExtensionWidgetContent = string[] | ExtensionUiComponentFactory | undefined;
+export type ExtensionWidgetContent = string[] | ExtensionWidgetBlock[] | ExtensionUiComponentFactory | undefined;
 
 /**
  * UI context for extensions to request interactive UI.
@@ -193,7 +210,7 @@ export interface ExtensionUIContext {
 	/** Set the working/loading message shown during streaming. Call with no argument to restore default. */
 	setWorkingMessage(message?: string): void;
 
-	/** Set a widget to display above or below the editor. Accepts string array or component factory. */
+	/** Set a widget. `rightEditor` also accepts sub-block arrays that can hide independently. */
 	setWidget(key: string, content: ExtensionWidgetContent, options?: ExtensionWidgetOptions): void;
 
 	/** Set a custom footer component, or undefined to restore the built-in footer. */
@@ -320,6 +337,8 @@ export interface ExtensionContext {
 	shutdown(): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string[];
+	/** Fetch provider usage/limit reports (5h / 7d windows). Null when unavailable. */
+	fetchUsageReports(): Promise<UsageReport[] | null>;
 	/** Structured memory runtime for status/search/save across the configured backend. */
 	memory?: MemoryRuntimeContext;
 }
@@ -1269,6 +1288,7 @@ export interface ExtensionContextActions {
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (instructionsOrOptions?: string | CompactOptions) => Promise<void>;
 	getSystemPrompt: () => string[];
+	fetchUsageReports: () => Promise<UsageReport[] | null>;
 }
 
 /** Actions for ExtensionCommandContext (ctx.* in command handlers). */

@@ -318,6 +318,10 @@ export type RpcSessionEventFrame = AgentSessionEvent | RpcSubagentFrame;
 // ============================================================================
 // Extension UI Events (stdout)
 // ============================================================================
+export interface RpcExtensionWidgetBlock {
+	lines: string[];
+	priority?: number;
+}
 
 /** Emitted when an extension needs user input */
 export type RpcExtensionUIRequest =
@@ -359,8 +363,10 @@ export type RpcExtensionUIRequest =
 			id: string;
 			method: "setWidget";
 			widgetKey: string;
-			widgetLines: string[] | undefined;
-			widgetPlacement?: "aboveEditor" | "belowEditor";
+			widgetLines?: string[] | undefined;
+			widgetBlocks?: RpcExtensionWidgetBlock[] | undefined;
+			widgetPlacement?: "aboveEditor" | "belowEditor" | "rightEditor";
+			widgetPriority?: number;
 	  }
 	| { type: "extension_ui_request"; id: string; method: "setTitle"; title: string }
 	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string }

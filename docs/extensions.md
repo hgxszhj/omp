@@ -152,11 +152,11 @@ Handlers and tool `execute` receive `ctx` with:
 - `sessionManager` (read-only)
 - `modelRegistry`, `model`
 - `getContextUsage()`
+- `fetchUsageReports()` for provider quota/window reports when available
 - `compact(...)`
 - `isIdle()`, `hasPendingMessages()`, `abort()`
 - `shutdown()`
 - `getSystemPrompt()`
-
 ## 3) Command context (`ExtensionCommandContext`)
 
 Command handlers additionally get:
@@ -292,13 +292,17 @@ Supported:
 - notifications/status/editor text/terminal input/custom overlays
 - theme listing/loading by name (`setTheme` supports string names)
 - tools expanded toggle
+- `setWidget(key, lines, { placement })` for persistent widgets:
+  - `aboveEditor` renders above the editor
+  - `belowEditor` renders below the editor
+  - `rightEditor` floats in the visible right-side whitespace beside the conversation, never over text or the editor/status line
 
-Current no-op methods in this controller:
+Current no-op methods in this controller (still `() => {}`):
 
 - `setFooter`
 - `setHeader`
 
-`setEditorComponent` is wired to the live editor (`ctx.setEditorComponent(factory)`). `setWidget` renders real widget components above or below the editor via `setHookWidget(...)` (`placement: "aboveEditor" | "belowEditor"`; string-array content capped at 10 lines).
+`setEditorComponent` is wired to the live editor (`ctx.setEditorComponent(factory)`). `setWidget` renders real widget components above or below the editor via `setHookWidget(...)` (`placement: "aboveEditor" | "belowEditor"`; string-array content capped at 10 lines), or in visible right-side conversation whitespace via `rightEditor`.
 
 ### RPC mode (`rpc-mode.ts`)
 

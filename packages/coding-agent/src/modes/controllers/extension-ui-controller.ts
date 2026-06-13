@@ -1,5 +1,5 @@
 import type { Component, OverlayHandle, TUI } from "@oh-my-pi/pi-tui";
-import { Container, Spacer, Text } from "@oh-my-pi/pi-tui";
+import { Container, Spacer, Text, trimRightPadding } from "@oh-my-pi/pi-tui";
 import { KeybindingsManager } from "../../config/keybindings";
 import type {
 	CompactOptions,
@@ -11,12 +11,15 @@ import type {
 	ExtensionUIDialogOptions,
 	ExtensionUISelectItem,
 	ExtensionUiComponent,
+	ExtensionUiComponentFactory,
+	ExtensionWidgetBlock,
 	ExtensionWidgetContent,
 	ExtensionWidgetOptions,
 	SendUserMessageHandler,
 	TerminalInputHandler,
 } from "../../extensibility/extensions";
 import { getSessionSlashCommands } from "../../extensibility/extensions/get-commands-handler";
+import { emitSessionShutdownEvent } from "../../extensibility/extensions/runner";
 import { HookEditorComponent } from "../../modes/components/hook-editor";
 import { HookInputComponent } from "../../modes/components/hook-input";
 import { HookSelectorComponent, type HookSelectorSlider } from "../../modes/components/hook-selector";
@@ -26,10 +29,26 @@ import { setSessionTerminalTitle, setTerminalTitle } from "../../utils/title-gen
 
 const MAX_WIDGET_LINES = 10;
 
+interface RightWidgetPanelBlock {
+	lines: string[];
+	priority?: number;
+}
+
+type RightWidgetEntry =
+	| { kind: "blocks"; blocks: RightWidgetPanelBlock[]; priority?: number }
+	| { kind: "component"; component: ExtensionUiComponent; priority?: number };
+
+function isWidgetBlock(value: unknown): value is ExtensionWidgetBlock {
+	return typeof value === "object" && value !== null && Array.isArray((value as { lines?: unknown }).lines);
+}
+
 export class ExtensionUiController {
 	#extensionTerminalInputUnsubscribers = new Set<() => void>();
 	#hookWidgetsAbove = new Map<string, ExtensionUiComponent>();
 	#hookWidgetsBelow = new Map<string, ExtensionUiComponent>();
+	#rightInfoProvider = (): string[][] => this.#rightWidgetLines();
+	#rightWidgets = new Map<string, RightWidgetEntry>();
+	#errorSubscribedRunners = new WeakSet<object>();
 	// Single-file dialog surface (`editorContainer` + focus) is shared by the
 	// selector / input / editor modals, so only one may be presented at a time;
 	// the rest queue. See `#presentDialog`.
@@ -41,6 +60,9 @@ export class ExtensionUiController {
 	 * Initialize the hook system with TUI-based UI context.
 	 */
 	async initHooksAndCustomTools(): Promise<void> {
+		this.clearExtensionTerminalInputListeners();
+		this.clearHookWidgets();
+
 		// Create and set hook & tool UI context
 		const uiContext: ExtensionUIContext = {
 			select: (title, options, dialogOptions) => this.showHookSelector(title, options, dialogOptions),
@@ -133,6 +155,7 @@ export class ExtensionUiController {
 			getContextUsage: () => this.ctx.session.getContextUsage(),
 			compact: instructionsOrOptions => this.#compactSession(instructionsOrOptions),
 			getSystemPrompt: () => this.ctx.session.systemPrompt,
+			fetchUsageReports: () => this.ctx.session.fetchUsageReports(),
 		};
 		const commandActions: ExtensionCommandContextActions = {
 			getContextUsage: () => this.ctx.session.getContextUsage(),
@@ -238,10 +261,12 @@ export class ExtensionUiController {
 
 		extensionRunner.initialize(actions, contextActions, commandActions, uiContext);
 
-		// Subscribe to extension errors
-		extensionRunner.onError((error: ExtensionError) => {
-			this.showExtensionError(error.extensionPath, error.error);
-		});
+		if (!this.#errorSubscribedRunners.has(extensionRunner)) {
+			this.#errorSubscribedRunners.add(extensionRunner);
+			extensionRunner.onError((error: ExtensionError) => {
+				this.showExtensionError(error.extensionPath, error.error);
+			});
+		}
 
 		// Emit session_start event
 		await extensionRunner.emit({
@@ -249,16 +274,43 @@ export class ExtensionUiController {
 		});
 	}
 
+	async reloadHooksAndCustomTools(): Promise<void> {
+		await emitSessionShutdownEvent(this.ctx.session.extensionRunner);
+		await this.initHooksAndCustomTools();
+	}
+
 	setHookWidget(key: string, content: ExtensionWidgetContent, options?: ExtensionWidgetOptions): void {
 		const placement = options?.placement ?? "aboveEditor";
 		this.#removeHookWidget(this.#hookWidgetsAbove, key);
 		this.#removeHookWidget(this.#hookWidgetsBelow, key);
+		const wasRight = this.#rightWidgets.has(key);
 
 		if (content === undefined) {
+			if (wasRight) {
+				this.#disposeRightWidgetEntry(this.#rightWidgets.get(key));
+				this.#rightWidgets.delete(key);
+				this.#flushRightWidgets();
+			}
 			this.#rebuildHookWidgets();
 			return;
 		}
 
+		if (placement === "rightEditor") {
+			// Updating an existing Map key preserves insertion order; deleting first
+			// would make animated/right-side widgets jump below siblings on refresh.
+			this.#disposeRightWidgetEntry(this.#rightWidgets.get(key));
+			this.#rightWidgets.set(key, this.#contentToRightEntry(content, options?.priority));
+			this.#flushRightWidgets();
+			this.#rebuildHookWidgets();
+			return;
+		}
+
+		// Moving a previously right-side key back inline must clear its stale lines.
+		if (wasRight) {
+			this.#disposeRightWidgetEntry(this.#rightWidgets.get(key));
+			this.#rightWidgets.delete(key);
+			this.#flushRightWidgets();
+		}
 		const target = placement === "belowEditor" ? this.#hookWidgetsBelow : this.#hookWidgetsAbove;
 		target.set(key, this.#createHookWidget(content));
 		this.#rebuildHookWidgets();
@@ -269,14 +321,92 @@ export class ExtensionUiController {
 		existing?.dispose?.();
 		widgets.delete(key);
 	}
+	#contentToRightEntry(content: ExtensionWidgetContent, priority: number | undefined): RightWidgetEntry {
+		if (Array.isArray(content)) {
+			if (content.length > 0 && content.every(isWidgetBlock)) {
+				return {
+					kind: "blocks",
+					blocks: content
+						.map(block => ({
+							lines: block.lines.map(line => String(line)),
+							priority: block.priority,
+						}))
+						.filter(block => block.lines.length > 0),
+					priority,
+				};
+			}
+			return { kind: "blocks", blocks: [{ lines: content.map(line => String(line)) }], priority };
+		}
+		if (content === undefined) return { kind: "blocks", blocks: [], priority };
+		return { kind: "component", component: this.#createRightWidgetComponent(content), priority };
+	}
+
+	#rightWidgetBlocks(entry: RightWidgetEntry): RightWidgetPanelBlock[] {
+		if (entry.kind === "blocks") return entry.blocks;
+		return [
+			{
+				lines: entry.component.render(process.stdout.columns || 80).map(trimRightPadding),
+			},
+		];
+	}
+
+	#disposeRightWidgetEntry(entry: RightWidgetEntry | undefined): void {
+		if (entry?.kind === "component") {
+			entry.component.dispose?.();
+		}
+	}
+
+	#createRightWidgetComponent(content: ExtensionUiComponentFactory): ExtensionUiComponent {
+		const requestRightWidgetRender = (force = false, options?: Parameters<TUI["requestRender"]>[1]): void => {
+			this.ctx.ui.requestRender(force, options);
+		};
+		const ui = new Proxy(this.ctx.ui, {
+			get: (target, property, receiver) => {
+				if (property === "requestRender") return requestRightWidgetRender;
+				if (property === "requestComponentRender") return () => requestRightWidgetRender();
+				return Reflect.get(target, property, receiver);
+			},
+		}) as TUI;
+		return content(ui, theme);
+	}
+
+	#flushRightWidgets(): void {
+		this.ctx.setRightInfo(this.#rightWidgets.size === 0 ? undefined : this.#rightInfoProvider);
+	}
+
+	#rightWidgetLines(): string[][] {
+		// Each rightEditor block is composited independently so multi-section
+		// widgets can degrade contextually when the negative space is short.
+		// Placement order: explicit block priority, then widget priority, then
+		// ascending height (shortest first), then stable widget/block order.
+		const blocks = [...this.#rightWidgets.values()].flatMap((entry, widgetIndex) =>
+			this.#rightWidgetBlocks(entry).map((block, blockIndex) => ({
+				lines: block.lines,
+				priority: block.priority ?? entry.priority,
+				widgetIndex,
+				blockIndex,
+			})),
+		);
+		blocks.sort((a, b) => {
+			const pa = a.priority ?? Number.POSITIVE_INFINITY;
+			const pb = b.priority ?? Number.POSITIVE_INFINITY;
+			if (pa !== pb) return pa - pb;
+			if (a.lines.length !== b.lines.length) return a.lines.length - b.lines.length;
+			if (a.widgetIndex !== b.widgetIndex) return a.widgetIndex - b.widgetIndex;
+			return a.blockIndex - b.blockIndex;
+		});
+		return blocks.map(block => block.lines);
+	}
 
 	#createHookWidget(content: ExtensionWidgetContent): ExtensionUiComponent {
 		if (Array.isArray(content)) {
+			const lines =
+				content.length > 0 && content.every(isWidgetBlock) ? content.flatMap(block => block.lines) : content;
 			const container = new Container();
-			for (const line of content.slice(0, MAX_WIDGET_LINES)) {
-				container.addChild(new Text(line, 1, 0));
+			for (const line of lines.slice(0, MAX_WIDGET_LINES)) {
+				container.addChild(new Text(String(line), 1, 0));
 			}
-			if (content.length > MAX_WIDGET_LINES) {
+			if (lines.length > MAX_WIDGET_LINES) {
 				container.addChild(new Text(theme.fg("muted", "... (widget truncated)"), 1, 0));
 			}
 			return container;
@@ -369,6 +499,7 @@ export class ExtensionUiController {
 			getContextUsage: () => this.ctx.session.getContextUsage(),
 			compact: instructionsOrOptions => this.#compactSession(instructionsOrOptions),
 			getSystemPrompt: () => this.ctx.session.systemPrompt,
+			fetchUsageReports: () => this.ctx.session.fetchUsageReports(),
 		};
 		const commandActions: ExtensionCommandContextActions = {
 			getContextUsage: () => this.ctx.session.getContextUsage(),
@@ -500,6 +631,7 @@ export class ExtensionUiController {
 							// Signal shutdown request
 						},
 						getSystemPrompt: () => this.ctx.session.systemPrompt,
+						fetchUsageReports: () => this.ctx.session.fetchUsageReports(),
 					});
 				} catch (err) {
 					this.showToolError(registeredTool.definition.name, err instanceof Error ? err.message : String(err));
@@ -765,6 +897,11 @@ export class ExtensionUiController {
 		}
 		this.#hookWidgetsAbove.clear();
 		this.#hookWidgetsBelow.clear();
+		for (const widget of this.#rightWidgets.values()) {
+			this.#disposeRightWidgetEntry(widget);
+		}
+		this.#rightWidgets.clear();
+		this.#flushRightWidgets();
 		this.#rebuildHookWidgets();
 	}
 
