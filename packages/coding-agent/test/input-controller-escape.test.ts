@@ -120,6 +120,30 @@ function createContext(): {
 		setCustomKeyHandler: vi.fn(),
 		clearCustomKeyHandlers: vi.fn(),
 	};
+	const session = {
+		isStreaming: false,
+		isCompacting: false,
+		isGeneratingHandoff: false,
+		isBashRunning: false,
+		isEvalRunning: false,
+		queuedMessageCount: 0,
+		messages: [],
+		extensionRunner: undefined,
+		abort,
+		abortBash,
+		abortEval,
+		clearQueue,
+		getQueuedMessages,
+		prompt,
+	};
+	const viewSession = {
+		isCompacting: false,
+		isGeneratingHandoff: false,
+		isRetrying: false,
+		abortCompaction: vi.fn(),
+		abortHandoff,
+		abortRetry: vi.fn(),
+	};
 
 	let ctx!: InteractiveModeContext;
 	const ensureLoadingAnimation = vi.fn(() => {
@@ -142,30 +166,8 @@ function createContext(): {
 		retryLoader: undefined,
 		autoCompactionEscapeHandler: undefined,
 		retryEscapeHandler: undefined,
-		session: {
-			isStreaming: false,
-			isCompacting: false,
-			isGeneratingHandoff: false,
-			isBashRunning: false,
-			isEvalRunning: false,
-			queuedMessageCount: 0,
-			messages: [],
-			extensionRunner: undefined,
-			abort,
-			abortBash,
-			abortEval,
-			clearQueue,
-			getQueuedMessages,
-			prompt,
-		} as unknown as InteractiveModeContext["session"],
-		viewSession: {
-			isCompacting: false,
-			isGeneratingHandoff: false,
-			isRetrying: false,
-			abortCompaction: vi.fn(),
-			abortHandoff,
-			abortRetry: vi.fn(),
-		} as unknown as InteractiveModeContext["viewSession"],
+		session: session as unknown as InteractiveModeContext["session"],
+		viewSession: viewSession as unknown as InteractiveModeContext["viewSession"],
 		sessionManager: {
 			getSessionName: () => "existing session",
 			flushSync: vi.fn(),
