@@ -412,6 +412,19 @@ describe("Settings", () => {
 			expect(settings.get("mnemopi.dbPath")).toBe("/tmp/new.db");
 		});
 
+		it("migrates boolean task.eager/todo.eager to the eagerness enum", async () => {
+			await writeSettings({
+				task: { eager: true },
+				todo: { eager: false },
+			});
+
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+
+			// `true` reproduced the old "on" behavior, now `always`; `false` -> `default`.
+			expect(settings.get("task.eager")).toBe("always");
+			expect(settings.get("todo.eager")).toBe("default");
+		});
+
 		it("moves legacy lastChangelogVersion out of config.yml into the marker file", async () => {
 			await writeSettings({ lastChangelogVersion: "0.40.0" });
 

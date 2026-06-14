@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `task.eager` ("Prefer Task Delegation") and `todo.eager` ("Create Todos Automatically") are now three-level enums (`default` / `preferred` / `always`) instead of booleans. For `todo.eager`, `preferred` suggests a todo list on the first message while `always` forces it (the previous "on" behavior); for `task.eager`, `preferred` adds delegation guidance to the system prompt while `always` also injects a first-turn delegation reminder. Existing boolean configs migrate automatically (`true → always`, `false → default`) ([#2539](https://github.com/can1357/oh-my-pi/issues/2539)).
+
 ## [15.12.6] - 2026-06-14
 ### Breaking Changes
 
@@ -16,6 +20,9 @@
 
 - Changed session persistence internals to expose `writeTextAtomic(...)` on session storage writers for atomic whole-file replacements
 - Changed online session-title generation to support tool-choice-less title models. Providers/models that cannot be forced to call a tool (chat-completions hosts without `tool_choice` support such as DeepSeek V4, and Claude Fable/Mythos) are now prompted to wrap the title in `<title>...</title>` markers instead of the `set_title` tool call; extraction is lenient, accepting a plain sentence or a truncated/unclosed tag. A `TITLE_SYSTEM.md` override is reused in this mode with the marker instruction appended.
+### Changed
+
+- `task.eager` ("Prefer Task Delegation") and `todo.eager` ("Create Todos Automatically") are now three-level enums (`default` / `preferred` / `always`) instead of booleans. For `todo.eager`, `preferred` suggests a todo list on the first message while `always` forces it (the previous "on" behavior); for `task.eager`, `preferred` adds delegation guidance to the system prompt while `always` also injects a first-turn delegation reminder. Existing boolean configs migrate automatically (`true → always`, `false → default`) ([#2539](https://github.com/can1357/oh-my-pi/issues/2539)).
 
 ### Fixed
 
