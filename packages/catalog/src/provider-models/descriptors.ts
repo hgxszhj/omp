@@ -12,6 +12,7 @@ import {
 	aimlApiModelManagerOptions,
 	alibabaCodingPlanModelManagerOptions,
 	anthropicModelManagerOptions,
+	atomicChatModelManagerOptions,
 	cerebrasModelManagerOptions,
 	cloudflareAiGatewayModelManagerOptions,
 	deepseekModelManagerOptions,
@@ -74,6 +75,14 @@ export const CATALOG_PROVIDERS = [
 		id: "anthropic",
 		defaultModel: "claude-opus-4-6",
 		createModelManagerOptions: (config: ModelManagerConfig) => anthropicModelManagerOptions(config),
+	},
+	{
+		id: "atomic-chat",
+		defaultModel: "local",
+		envVars: ["ATOMIC_CHAT_API_KEY"],
+		createModelManagerOptions: (config: ModelManagerConfig) => atomicChatModelManagerOptions(config),
+		allowUnauthenticated: true,
+		catalogDiscovery: { label: "Atomic Chat", allowUnauthenticated: true },
 	},
 	{
 		id: "cerebras",
